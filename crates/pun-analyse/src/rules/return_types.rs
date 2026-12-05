@@ -2116,8 +2116,12 @@ impl FunctionReturnTypeProvider for ReplaceOfMixed {
                 mago_codex::ttype::get_string()
             });
         }
+        // `preg_replace()`'s functionMap return is the conditional `($subject is array ? array<string>|null :
+        // string|null)`: a mixed subject resolves it to both branches, as a benevolent union
         if name.starts_with("preg_") {
-            return None;
+            return Some(benevolent(crate::larastan::config::type_from_text(
+                b"array<string>|string|null",
+            )?));
         }
         let [variant] = super::reflection::builtins(80400)
             .functions
