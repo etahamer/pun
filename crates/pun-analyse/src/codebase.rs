@@ -423,10 +423,21 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
         else {
             continue;
         };
-        let [TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array))] =
-            declared.type_union.types.as_ref()
-        else {
-            continue;
+        // A plain `array`, or `array|false` (`dns_get_record()`, `file()`), takes PHPStan's arrays, with the same
+        // `false` when the stub has it.
+        let (array, falsable) = match declared.type_union.types.as_ref() {
+            [TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array))] => {
+                (array, false)
+            }
+            [
+                TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array)),
+                other,
+            ]
+            | [
+                other,
+                TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array)),
+            ] if other.is_false() => (array, true),
+            _ => continue,
         };
         if array.known_items.is_some()
             || array.non_empty
@@ -445,7 +456,12 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
             continue;
         };
         if let Some(reflected) = crate::larastan::config::type_from_text(variant.ret.as_bytes())
-            .filter(|t| t.types.iter().all(TAtomic::is_array))
+            .filter(|t| {
+                t.types
+                    .iter()
+                    .all(|atomic| atomic.is_array() || (falsable && atomic.is_false()))
+                    && t.types.iter().any(TAtomic::is_false) == falsable
+            })
         {
             let span = declared.span;
             function.return_type_metadata = Some(TypeMetadata::new(reflected, span));
