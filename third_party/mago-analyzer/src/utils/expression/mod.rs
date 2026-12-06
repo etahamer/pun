@@ -386,6 +386,7 @@ fn get_extended_expression_id<'ast, 'arena>(
             concat_word!(object.as_bytes(), b"->", method.as_bytes(), b"()")
         }
         Expression::Call(Call::Function(call)) => get_remembered_function_call_id(call, resolved_names, codebase?)?,
+        Expression::Call(Call::StaticMethod(call)) => get_remembered_static_method_call_id(call, resolved_names)?,
         Expression::Self_(_) => {
             if let Some(class_name) = this_class_name {
                 class_name
@@ -438,6 +439,27 @@ pub fn get_remembered_function_call_id<'arena>(
     }
     let arguments = remembered_arguments(&call.argument_list)?;
     Some(word(format!("{}{arguments}()", String::from_utf8_lossy(name).to_ascii_lowercase()).as_bytes()))
+}
+
+/// TypeSpecifier::callIsNotPure() remembers `Name::method()` as it remembers `$object->method()`: the id is the class as
+/// written (its resolved name, or `self`, `static` or `parent`), `::`, the method and its arguments' part. Whether the
+/// call is remembered at all, by its methods' side effects, is for the static call's analysis to decide.
+pub fn get_remembered_static_method_call_id<'arena>(
+    call: &StaticMethodCall<'arena>,
+    resolved_names: &ResolvedNames<'arena>,
+) -> Option<Word> {
+    let ClassLikeMemberSelector::Identifier(method) = &call.method else {
+        return None;
+    };
+    let class = match call.class {
+        Expression::Identifier(identifier) => word(resolved_names.get(identifier)),
+        Expression::Self_(_) => word(b"self"),
+        Expression::Static(_) => word(b"static"),
+        Expression::Parent(_) => word(b"parent"),
+        _ => return None,
+    };
+    let method = remembered_method_name(method.value, &call.argument_list)?;
+    Some(concat_word!(class.as_bytes(), b"::", method.as_bytes(), b"()"))
 }
 
 /// The arguments part of a remembered call's id, when all are positional literal strings or integers or plain

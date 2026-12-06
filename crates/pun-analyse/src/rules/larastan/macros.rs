@@ -45,8 +45,19 @@ impl MethodReturnTypeProvider for Macros {
         let codebase = context.codebase();
         let target = invocation.inner().target.get_method_context();
         let receiver = target.map_or(class, |t| t.class_like_metadata.name.as_bytes());
+        // MacroMethodsClassReflectionExtension answers before a class's `@method` tags, so a macro the class also
+        // declares with `@method` (`Request::validate()`) takes the macro's type; a real method stays
         if codebase.method_exists(receiver, method) {
-            return None;
+            let lower = mago_word::word(method.to_ascii_lowercase());
+            let pseudo = codebase
+                .get_declaring_method_class(receiver, method)
+                .and_then(|declaring| codebase.get_class_like(declaring.as_bytes()))
+                .is_some_and(|k| {
+                    k.pseudo_methods.contains(&lower) || k.static_pseudo_methods.contains(&lower)
+                });
+            if !pseudo {
+                return None;
+            }
         }
         let homes = self.1.homes(codebase, &self.0, receiver);
         let found = self.1.get(&homes, &String::from_utf8_lossy(method))?;

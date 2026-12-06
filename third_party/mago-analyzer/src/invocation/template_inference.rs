@@ -236,7 +236,16 @@ fn infer_templates_from_input_and_container_types<A>(
     let residual_input_type = if residual_input_types.is_empty() {
         return;
     } else {
-        TUnion::from_vec(residual_input_types).with_never_kind(input_type.never_kind().unwrap_or_default())
+        // TemplateTypeTrait::inferTemplateTypes(): a template takes the received type itself, so a benevolent union
+        // (Pun's two ignore flags) that no member absorbed stays benevolent, and `max(0, $a + $b)` is
+        // `(array|float|int)`; a union of the members left is a plain one
+        let whole = residual_input_types.len() == input_type.types.len();
+        let mut residual = TUnion::from_vec(residual_input_types).with_never_kind(input_type.never_kind().unwrap_or_default());
+        if whole && input_type.ignore_nullable_issues() && input_type.ignore_falsable_issues() {
+            residual.set_ignore_nullable_issues(true);
+            residual.set_ignore_falsable_issues(true);
+        }
+        residual
     };
 
     let mut potential_template_violations = HashMap::default();

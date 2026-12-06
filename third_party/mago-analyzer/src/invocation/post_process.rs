@@ -2325,7 +2325,10 @@ where
 {
     let mut specified = Vec::new();
     for (parameter, parameter_assertions) in assertions {
-        let (Some(argument), None) = get_argument_for_parameter(context, block_context, invocation, None, Some(*parameter))
+        // Pun: an argument id is the coalesce's left side, which resolve_invocation_assertion() already narrows; the
+        // offsets it sets are still added below
+        let (Some(argument), narrowed) =
+            get_argument_for_parameter(context, block_context, invocation, None, Some(*parameter))
         else {
             continue;
         };
@@ -2345,10 +2348,51 @@ where
                 !asserted.has_template_types()
                     && !can_expression_types_be_identical(context.codebase, right_type, &asserted, false, false)
             }
+            // Pun: `!=null` (`filled($a['k'] ?? null)`) rules out a right side it contains
+            Assertion::IsNotType(atomic) | Assertion::IsNotIdentical(atomic) => {
+                let excluded = TUnion::from_atomic(atomic.clone());
+                !excluded.has_template_types()
+                    && !right_type.types.is_empty()
+                    && is_contained_by(context.codebase, right_type, &excluded, false, false, false, &mut ComparisonResult::new())
+            }
             _ => false,
         });
         if disjoint && !parameter_assertions.is_empty() {
-            specified.push((left, parameter_assertions.iter().map(|assertion| vec![assertion.clone()]).collect()));
+            if narrowed.is_none() {
+                specified.push((left, parameter_assertions.iter().map(|assertion| vec![assertion.clone()]).collect()));
+            }
+            // Pun: narrowing an offset fetch sets the offset (`setExistingOffsetValueType()`), at each level of a
+            // nested fetch: `is_string($a['n']['s'] ?? null)` gives `$a` the key `n` and `$a['n']` the key `s`
+            let mut fetch = binary.lhs;
+            while let Expression::ArrayAccess(access) = crate::utils::misc::unwrap_expression(fetch) {
+                let (Some(index), Some(array)) = (
+                    artifacts.get_expression_type(access.index),
+                    crate::utils::expression::get_block_expression_id(access.array, context, block_context),
+                ) else {
+                    break;
+                };
+                let Some(key) = index
+                    .get_single_literal_int_value()
+                    .map(ArrayKey::Integer)
+                    .or_else(|| index.get_single_literal_string_value().map(|key| ArrayKey::String(word(key))))
+                else {
+                    break;
+                };
+                // only on a shape: on an `array<K, V>` the `hasOffsetValue()` this would add does not survive two such
+                // calls remembered in variables (they intersect to `never`), so that level is left as it is
+                let is_shape = artifacts.get_expression_type(access.array).is_some_and(|array_type| {
+                    !array_type.types.is_empty()
+                        && array_type.types.iter().all(|atomic| match atomic {
+                            TAtomic::Array(TArray::Keyed(keyed)) => keyed.known_items.is_some(),
+                            TAtomic::Array(TArray::List(list)) => list.known_elements.is_some(),
+                            _ => false,
+                        })
+                });
+                if is_shape {
+                    specified.push((array, vec![vec![Assertion::HasNonnullEntryForKey(key)]]));
+                }
+                fetch = access.array;
+            }
         }
     }
     specified

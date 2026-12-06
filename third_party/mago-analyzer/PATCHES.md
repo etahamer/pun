@@ -3806,6 +3806,14 @@ and of a mixed and a type that may be an array but is otherwise only scalars tha
 `invocation/post_process.rs` `coalesce_argument_assertions()`: as TypeSpecifier::create() in a true context, a
 `$left ?? $right` argument of a function with `@phpstan-assert-if-true` whose right side the asserted type can never be
 specifies `$left`. `isArray($options['multipart'] ?? null)` narrows `$options['multipart']` to an array.
+A negative assertion counts too when the right side is all it rules out: `!=null` (Larastan's `filled($a['k'] ?? null)`,
+`IsNotIdentical(null)`) or `!null`. Narrowing an offset fetch sets the offset, as setExistingOffsetValueType(): each
+constant key of the left side's fetch chain is a `HasNonnullEntryForKey` on its array, so `is_string($a['n']['s'] ??
+null)` makes `$a` have `n`. Only a shape gets the key: on an `array<K, V>` the `hasOffsetValue()` it would add does not
+survive two such calls remembered in variables (`$h = is_string($a['h'] ?? null) ? ... : null;` twice, then
+`$h === null || $b === null` returning) and the array turns `never`, so that level keeps its type. This also applies when `get_argument_for_parameter()` already
+resolves the argument to the left side's id, which resolve_invocation_assertion() narrows but whose offsets it does not
+set; in that case only the offsets are added.
 
 ## foreach over $this
 
@@ -4930,3 +4938,27 @@ if ($isFallback) { $stored = 60; }` still tied `$isFallback` to `$stored === nul
 { return 0; }` `! $isFallback` was reported as always true (shipfastlabs/pun#262). PHPStan's
 `MutatingScope::assignVariable()` drops a conditional expression that depends on the assigned variable.
 `crates/pun-analyse/tests/reassigned_dependency.rs` covers it against PHPStan 2.3.5.
+
+## Remembered static calls
+
+`utils/expression/mod.rs` `get_remembered_static_method_call_id()` gives a `Name::method()`, `self::`, `static::` or
+`parent::` call an id, the class as written (its resolved name, or the keyword), `::`, the method and the arguments'
+part of `remembered_arguments()`, and `expression/call/static_method_call.rs` remembers the call under it when every
+method it calls is static and without side effects, as TypeSpecifier::callIsNotPure() treats a StaticCall like a
+MethodCall. A check on such a call narrowed only that expression before: `Html::to($c) !== null` left a later
+`Html::to($c)` `string|null`. A write to an argument forgets it through `remembered_call_reads()`, as for function
+calls; a call on a class-string variable keeps no id, and PHPStan does not remember it either.
+`narrow_remembered_call()` in `expression/call/mod.rs` is the narrowing by the remembered assertions that function
+calls, method calls and static calls share. `crates/pun-analyse/tests/remembered_static_calls.rs` covers it against
+PHPStan 2.3.5, and `StrictComparisonOfDifferentTypesRuleTest::testRememberedPossiblyImpureValues` at level 4 leaves
+`gaps.txt`.
+
+## Benevolent template bounds
+
+`invocation/template_inference.rs` `infer_templates_from_input_and_container_types()` builds the bound of a bare
+template from the input's members that no member of the container absorbed, with `TUnion::from_vec()`, which drops
+the benevolent flags. PHPStan's `TemplateTypeTrait::inferTemplateTypes()` binds the template to the received type
+itself, so the bound keeps both ignore flags when the input is benevolent and every member is left: `max(0, $a + $b)`
+with mixed operands is `(array|float|int)`, which passes to an `int` parameter, where it was `array|float|int`. A bound
+of only some members stays a plain union, as PHPStan's filtered `TypeCombinator::union()` is.
+`crates/pun-analyse/tests/benevolent_template_bounds.rs` covers it against PHPStan 2.3.5.
