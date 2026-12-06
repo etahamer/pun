@@ -578,7 +578,6 @@
 4 Classes/ImpossibleInstanceOfRuleTest::testBug3632
 4 Classes/ImpossibleInstanceOfRuleTest::testBug10353
 4 Classes/ImpossibleInstanceOfRuleTest::testNewIsAlwaysFinalClass
-4 Classes/ImpossibleInstanceOfRuleTest::testBug13975#0
 4 Classes/ImpossibleInstanceOfRuleTest::testInTrait
 # an-types: too-wide returns where Mago's types differ (is_subclass_of() narrowing a class-string, a $_GET element)
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBug8954

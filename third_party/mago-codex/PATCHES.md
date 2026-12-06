@@ -1,16 +1,42 @@
-# Mago codex 1.62.0: maintained patch
+# Mago codex 1.65.0: maintained patch
 
 ## Source
 
-The library source and normalized manifest come from the published `mago-codex` 1.62.0 package
-(checksum `fd657bbca85f96bb6fca857c754ab12c62f9e064246473afe7cc7520608204a4`). Its
+The library source and normalized manifest come from the published `mago-codex` 1.65.0 package
+(checksum `66147a10270438c981be6596ea5f84cdca5fdb60750a8ee7ca92fdc0e1eb0f3b`). Its
 `.cargo_vcs_info.json` identifies upstream revision
-[`a3b664d6`](https://github.com/carthage-software/mago/tree/a3b664d613131d9df140c51977c1e3fc633d3baa/crates/codex).
+[`0504138c`](https://github.com/carthage-software/mago/tree/0504138c2116643a55699cf8ab1d5bcb14686880/crates/codex).
 Both license files come from that revision. Registry bookkeeping, the package lockfile, external
 tests, and benchmarks are omitted, along with their manifest targets and development dependencies.
-Sibling Mago dependencies remain pinned to `=1.62.0`. The root manifest patches this crate and
+Sibling Mago dependencies remain pinned to `=1.65.0`. The root manifest patches this crate and
 excludes its directory from Pun's workspace members.
 
+
+
+## Superseded by upstream 1.65.0
+
+These patches, or the named parts of them, were removed in the 1.65.0 merge because upstream now ships the behaviour.
+
+- "A child method's own templates in inherited types": upstream's `resolve_method_inheritance()` maps a parent
+  method's template to the child's template of the same name. Pun's second-pass `method_templates` replacement is gone.
+- `ttype/builder.rs` int range bounds: upstream converts them with `i64::try_from()`, so a bound beyond `i64` is
+  unbounded instead of clamped, and `PHP_INT_MIN` no longer overflows.
+- `ttype/builder.rs`: an unsealed shape with only a value type (`<arraykey, V>`) is built the same way upstream.
+
+## Mago 1.65.0 merge adaptations
+
+- `ttype/flags.rs`: upstream's new `FROM_DOCBLOCK` takes bit 14, since Pun's `CONSTANT_ARRAY_KEY`,
+  `EXPLICIT_NEVER` and `NON_ACCEPTING_NEVER` hold bits 11 to 13. Union equality masks the flags it compares.
+- `ttype/mod.rs`: `combine_unequal_union_types_inner()` keeps Pun's benevolent flags and propagates upstream's
+  `FROM_DOCBLOCK`.
+- `ttype/expander.rs`: upstream's late-static `static::` member expansion passes Pun's `never_kind` argument, after
+  Pun's `preserve_initializer_object_identity: false` override.
+- `ttype/comparator/atomic_comparator.rs`: an intersection contained by an intersection now compares the container's
+  head type with its intersections cleared, as upstream, except for an array container. A Pun array's intersection is
+  its callable view, which `get_intersection_types_mut()` cannot clear, so upstream's recursion never ended
+  (`is_array($callback)` then `array_is_list($callback)`); the array takes the array comparison, as before.
+- `ttype/comparator/atomic_comparator.rs` and `callable_comparator.rs`: Pun's `NonexistentParent` and opaque `Closure`
+  checks run before upstream's new void/null and `split_array_callable()` checks.
 
 ## Superseded by upstream 1.62.0
 
@@ -1138,15 +1164,6 @@ ConstantArrayType's `isSuperTypeOf()` answers no for an array that has an item. 
 `($value is empty ? TDefault : TReturn)` (Laravel's `transform()`) takes the `TReturn` branch for `['filled']`.
 Upstream 1.61's `can_be_identical()` now returns false itself for an empty array against a surely non-empty array,
 which probably makes this check redundant; the merge keeps it.
-
-## A child method's own templates in inherited types
-
-`populator/docblock.rs` `resolve_method_inheritance()`, which upstream 1.61 split out of `apply_inheritance_work()` for
-its parallel inheritance pass: when a child method declares templates of its own, a parameter or
-return type it inherits from the parent method uses the child's template of the same name in place of the parent
-method's, as PHPStan's TemplateTypeMap resolves templates by name. Laravel's Eloquent `Collection::pad()` declares
-`@template TPadValue` and inherits `@param TPadValue $value`, so `pad(10, 10)` is `Collection<int, TModel|int>`, not
-`Collection<int, mixed>`.
 
 ## Iterable parameters keeping templates
 

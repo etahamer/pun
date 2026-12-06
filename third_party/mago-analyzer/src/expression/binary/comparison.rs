@@ -43,6 +43,7 @@ use crate::expression::binary::utils::is_always_identical_to;
 use crate::expression::binary::utils::is_always_less_than;
 use crate::expression::binary::utils::is_always_less_than_or_equal;
 use crate::resolver::property::resolve_declared_property;
+use crate::utils::docblock::docblock_variant;
 use crate::utils::expression::get_literal_array_key;
 use crate::utils::misc::unwrap_expression;
 
@@ -418,7 +419,8 @@ where
         }
     };
 
-    artifacts.set_rc_expression_type(binary, Rc::new(result_type));
+    let from_docblock = lhs_type.from_docblock() || rhs_type.from_docblock();
+    artifacts.set_rc_expression_type(binary, Rc::new(result_type.with_from_docblock(from_docblock)));
 
     Ok(())
 }
@@ -764,7 +766,11 @@ fn report_redundant_comparison<'arena, A>(
         return;
     }
 
-    context.collector.report_with_code(
+    let from_docblock = [binary.lhs, binary.rhs]
+        .iter()
+        .any(|operand| artifacts.get_expression_type(operand).is_some_and(TUnion::from_docblock));
+
+    let (code, issue) = docblock_variant(
         IssueCode::RedundantComparison,
         Issue::help(format!(
             "Redundant `{}` comparison: left-hand side is {} right-hand side.",
@@ -791,5 +797,7 @@ fn report_redundant_comparison<'arena, A>(
         .with_help(format!(
             "Consider simplifying or removing this comparison as it always evaluates to {result_value_str}."
         )),
+        from_docblock,
     );
+    context.collector.report_with_code(code, issue);
 }

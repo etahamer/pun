@@ -35,6 +35,8 @@ use crate::ttype::comparator::object_comparator;
 use crate::ttype::comparator::resource_comparator;
 use crate::ttype::comparator::scalar_comparator;
 use crate::ttype::comparator::union_comparator;
+use crate::ttype::get_specialized_template_type;
+use crate::ttype::template::variance::Variance;
 use crate::ttype::union::TUnion;
 
 use super::iterable_comparator;
@@ -146,10 +148,21 @@ pub fn is_contained_by(
         }
 
         // intersection <= intersection (e.g., A&B <= C&D)
+        // Pun: an array's only intersection is its callable view, which `get_intersection_types_mut()` cannot clear,
+        // and an array carries its key/value constraints on the base, so it takes the array comparison below
         if input_type_part.has_intersection_types() && !matches!(container_type_part, TAtomic::Array(_)) {
-            // We have proven the input is a subtype of all the container's parts.
-            // Arrays also carry their key/value constraints on the concrete base.
-            return true;
+            let mut container_head = container_type_part.clone();
+            if let Some(types) = container_head.get_intersection_types_mut() {
+                types.clear();
+            }
+
+            return is_contained_by(
+                codebase,
+                input_type_part,
+                &container_head,
+                inside_assertion,
+                atomic_comparison_result,
+            );
         }
     }
 
@@ -626,6 +639,76 @@ fn is_forwarded_template_parameter(
             .is_some_and(|parameters| parameters.contains_key(&container_generic.parameter_name))
 }
 
+/// Whether a `descendant` object can also be an `ancestor` object, judged by their type parameters:
+/// an invariant one without templates must be the same type, a bivariant one always fits, and
+/// any other must overlap.
+fn type_parameters_can_overlap(
+    codebase: &CodebaseMetadata,
+    descendant: &TAtomic,
+    descendant_metadata: &ClassLikeMetadata,
+    ancestor: &TAtomic,
+    ancestor_metadata: &ClassLikeMetadata,
+    inside_assertion: bool,
+) -> bool {
+    let TAtomic::Object(TObject::Named(ancestor_object)) = ancestor else {
+        return true;
+    };
+
+    let Some(ancestor_parameters) = ancestor_object.get_type_parameters() else {
+        return true;
+    };
+
+    let descendant_parameters = match descendant {
+        TAtomic::Object(TObject::Named(descendant_object)) => descendant_object.get_type_parameters(),
+        _ => None,
+    };
+
+    ancestor_parameters.iter().enumerate().all(|(offset, ancestor_parameter)| {
+        let Some((template_name, _)) = ancestor_metadata.template_types.get_index(offset) else {
+            return true;
+        };
+
+        let variance = ancestor_metadata.template_variance.get(offset).copied().unwrap_or(Variance::Invariant);
+        if variance.is_bivariant() {
+            return true;
+        }
+
+        let Some(specialized) = get_specialized_template_type(
+            codebase,
+            *template_name,
+            ancestor_metadata.name,
+            descendant_metadata,
+            descendant_parameters,
+        ) else {
+            return true;
+        };
+
+        if variance.is_invariant() && !specialized.has_template_types() && !ancestor_parameter.has_template_types() {
+            let contained = |input: &TUnion, container: &TUnion| {
+                union_comparator::is_contained_by(
+                    codebase,
+                    input,
+                    container,
+                    false,
+                    false,
+                    inside_assertion,
+                    &mut ComparisonResult::new(),
+                )
+            };
+
+            return contained(&specialized, ancestor_parameter) && contained(ancestor_parameter, &specialized);
+        }
+
+        union_comparator::can_expression_types_be_identical(
+            codebase,
+            &specialized,
+            ancestor_parameter,
+            inside_assertion,
+            false,
+        )
+    })
+}
+
 pub(crate) fn can_be_identical(
     codebase: &CodebaseMetadata,
     first_part: &TAtomic,
@@ -640,6 +723,13 @@ pub(crate) fn can_be_identical(
         return !first_part.is_never() && !second_part.is_never()
             && (is_contained_by(codebase, first_part, second_part, inside_assertion, &mut ComparisonResult::new())
                 || is_contained_by(codebase, second_part, first_part, inside_assertion, &mut ComparisonResult::new()));
+    }
+
+    if matches!(
+        (first_part, second_part),
+        (TAtomic::Void, TAtomic::Null | TAtomic::Void) | (TAtomic::Null, TAtomic::Void)
+    ) {
+        return true;
     }
 
     if let (TAtomic::Iterable(_), object @ TAtomic::Object(TObject::Named(named)))
@@ -970,14 +1060,30 @@ pub(crate) fn can_be_identical(
         }
 
         return match (codebase.get_class_like_by_name(first_name), codebase.get_class_like_by_name(second_name)) {
+            (Some(c1), Some(c2))
+                if (codebase.is_instance_of(c1.name.as_bytes(), c2.name.as_bytes())
+                    && type_parameters_can_overlap(codebase, first_part, c1, second_part, c2, inside_assertion))
+                    || (c1.name != c2.name
+                        && codebase.is_instance_of(c2.name.as_bytes(), c1.name.as_bytes())
+                        && type_parameters_can_overlap(
+                            codebase,
+                            second_part,
+                            c2,
+                            first_part,
+                            c1,
+                            inside_assertion,
+                        )) =>
+            {
+                true
+            }
             (Some(c1), Some(c2)) => {
                 let final_class_outside = |class: &ClassLikeMetadata, interface: &ClassLikeMetadata| {
                     (class.flags.is_final() || class.kind.is_enum())
                         && !codebase.is_instance_of(class.name.as_bytes(), interface.name.as_bytes())
                 };
 
-                (c1.kind.is_interface() && !final_class_outside(c2, c1))
-                    || (c2.kind.is_interface() && !final_class_outside(c1, c2))
+                ((c1.kind.is_interface() || c1.kind.is_trait()) && !final_class_outside(c2, c1))
+                    || ((c2.kind.is_interface() || c2.kind.is_trait()) && !final_class_outside(c1, c2))
             }
             _ => true,
         };

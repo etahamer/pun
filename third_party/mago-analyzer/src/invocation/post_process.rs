@@ -87,6 +87,7 @@ use crate::invocation::arguments::is_array_multisort;
 use crate::invocation::resolver::resolve_invocation_type;
 use crate::plugin::provider::assertion::InvocationAssertions;
 use crate::reconciler::assertion_reconciler::intersect_union_with_union;
+use crate::utils::docblock::docblock_variant;
 use crate::utils::exception::get_throw_type_atomics;
 use crate::utils::exception::get_throw_type_object_names;
 use crate::utils::exception::is_structural_throw_type;
@@ -1032,8 +1033,19 @@ where
     A: Arena,
 {
     let constraint_type = invocation.target.is_method_call();
+    let argument_count = invocation.arguments_source.iter_arguments().count();
+    let parameter_refs =
+        invocation.target.iter_parameters().enumerate().flat_map(|(parameter_offset, parameter_ref)| {
+            let last_offset = if parameter_ref.is_variadic() {
+                argument_count.max(parameter_offset + 1)
+            } else {
+                parameter_offset + 1
+            };
 
-    for (parameter_offset, parameter_ref) in invocation.target.iter_parameters().enumerate() {
+            (parameter_offset..last_offset).map(move |offset| (offset, parameter_ref))
+        });
+
+    for (parameter_offset, parameter_ref) in parameter_refs {
         if !parameter_ref.is_by_reference() {
             continue;
         }
@@ -1483,6 +1495,7 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
 
             if is_plain_variable(argument_id) {
                 container_escapes = true;
+                forget_std_class_shapes(block_context, argument_id);
             } else {
                 escaped_roots.push(argument_id);
             }
@@ -1533,6 +1546,41 @@ pub(crate) fn clear_object_property_narrowings<'ctx, 'arena, A>(
         .reconciled_expression_clauses
         .retain(|clause| clause.wedge || !clause.possibilities.keys().copied().any(|key| should_wipe(key, false)));
     block_context.retain_valid_class_type_relations();
+}
+
+fn forget_std_class_shapes(block_context: &mut BlockContext<'_>, variable_id: Word) {
+    let is_shape = |atomic: &TAtomic| matches!(atomic, TAtomic::Object(TObject::WithProperties(_)));
+    let is_std_class_shape = |atomic: &TAtomic| {
+        matches!(
+            atomic,
+            TAtomic::Object(TObject::Named(named))
+                if named.name.as_bytes().eq_ignore_ascii_case(b"stdClass")
+                    && named.intersection_types.as_ref().is_some_and(|intersections| intersections.iter().any(is_shape))
+        )
+    };
+
+    let Some(variable_type) = block_context.locals.get_mut(&variable_id) else {
+        return;
+    };
+
+    if !variable_type.types.iter().any(is_std_class_shape) {
+        return;
+    }
+
+    for atomic in Rc::make_mut(variable_type).types.to_mut() {
+        if !is_std_class_shape(atomic) {
+            continue;
+        }
+
+        if let TAtomic::Object(TObject::Named(named)) = atomic
+            && let Some(intersections) = named.intersection_types.as_mut()
+        {
+            intersections.retain(|intersection| !is_shape(intersection));
+            if intersections.is_empty() {
+                named.intersection_types = None;
+            }
+        }
+    }
 }
 
 fn array_has_string_keys(atomic: &TAtomic) -> bool {
@@ -1696,10 +1744,11 @@ fn is_superglobal_name(name: &[u8]) -> bool {
 }
 
 /// `static` in an assertion of a call through an object whose class may have subclasses is the
-/// runtime class of that object, not the class itself.
+/// runtime class of that object, not the class itself. On the object itself, that is just its type.
 fn keep_late_static<A>(
     context: &Context<'_, '_, A>,
     invocation: &Invocation<'_, '_, '_>,
+    target: Word,
     assertion_atomic: &TAtomic,
     mut resolved: TUnion,
 ) -> TUnion
@@ -1707,7 +1756,8 @@ where
     A: Arena,
 {
     let is_late_static = |atomic: &TAtomic| matches!(atomic, TAtomic::Object(TObject::Named(named)) if named.is_static);
-    if let Some(method_context) = invocation.target.get_method_context()
+    if target.as_bytes() != InvocationAssertions::RECEIVER
+        && let Some(method_context) = invocation.target.get_method_context()
         && let StaticClassType::Object(TObject::Named(receiver)) = &method_context.class_type
         && !receiver.is_static
         && (is_late_static(assertion_atomic)
@@ -1825,6 +1875,7 @@ where
                     let resolved_assertion_type = keep_late_static(
                         context,
                         invocation,
+                        *parameter_id,
                         assertion_atomic,
                         resolve_invocation_type(
                             context,
@@ -1903,9 +1954,9 @@ where
                                 let asserted_type_id = asserted_type.get_id();
                                 let expected_type_id = resolved_assertion_type.get_id();
 
-                                context.collector.report_with_code(
-                                        IssueCode::ImpossibleTypeComparison,
-                                        Issue::error(format!(
+                                let (code, issue) = docblock_variant(
+                                    IssueCode::ImpossibleTypeComparison,
+                                    Issue::error(format!(
                                             "Impossible type assertion: `{assertion_variable}` of type `{asserted_type_id}` can never be `{expected_type_id}`."
                                         ))
                                         .with_annotation(
@@ -1916,7 +1967,9 @@ where
                                             "The assertion expects `{assertion_variable}` to be `{expected_type_id}`, but no value of type `{asserted_type_id}` can satisfy this."
                                         ))
                                         .with_help("Check that the correct variable is being passed, or update the assertion type."),
-                                    );
+                                    asserted_type.from_docblock(),
+                                );
+                                context.collector.report_with_code(code, issue);
                             }
                             Assertion::IsIdentical(_) => {
                                 let intersection = if let Some(intersection) =
@@ -1927,7 +1980,7 @@ where
                                     let asserted_type_id = asserted_type.get_id();
                                     let expected_type_id = resolved_assertion_type.get_id();
 
-                                    context.collector.report_with_code(
+                                    let (code, issue) = docblock_variant(
                                         IssueCode::ImpossibleTypeComparison,
                                         Issue::error(format!(
                                             "Impossible type assertion: `{assertion_variable}` of type `{asserted_type_id}` can never be identical to `{expected_type_id}`."
@@ -1940,7 +1993,9 @@ where
                                             "The assertion expects `{assertion_variable}` to be identical to `{expected_type_id}`, but no value of type `{asserted_type_id}` can satisfy this."
                                         ))
                                         .with_help("Check that the correct variable is being passed, or update the assertion type."),
+                                        asserted_type.from_docblock(),
                                     );
+                                    context.collector.report_with_code(code, issue);
 
                                     get_never()
                                 };
@@ -1976,7 +2031,7 @@ where
 
                     if all_negated {
                         if !any_possible && !suppress_redundant {
-                            pending_redundant_issues.push(
+                            pending_redundant_issues.push((asserted_type.from_docblock(),
                                 Issue::warning(format!(
                                     "Redundant type assertion: `{assertion_variable}` of type `{asserted_type_id}` is always not `{expected_type_id}`."
                                 ))
@@ -1988,14 +2043,14 @@ where
                                     "The negated assertion against `{expected_type_id}` always holds because `{assertion_variable}` is `{asserted_type_id}`."
                                 ))
                                 .with_help("Consider removing this assertion as it has no effect."),
-                            );
+                            ));
                         }
                     } else if always_redundant {
                         if suppress_redundant {
                             // Side effects or a meaningful return value mean removing the call
                             // would lose behavior. Skip the redundant warning.
                         } else {
-                            pending_redundant_issues.push(
+                            pending_redundant_issues.push((asserted_type.from_docblock(),
                                 Issue::warning(format!(
                                     "Redundant type assertion: `{assertion_variable}` is already `{asserted_type_id}`."
                                 ))
@@ -2007,10 +2062,10 @@ where
                                     "The assertion against `{expected_type_id}` always holds because `{assertion_variable}` is `{asserted_type_id}`."
                                 ))
                                 .with_help("Consider removing this assertion or replacing it with `default` if used in a `match` arm."),
-                            );
+                            ));
                         }
                     } else {
-                        context.collector.report_with_code(
+                        let (code, issue) = docblock_variant(
                             IssueCode::ImpossibleTypeComparison,
                             Issue::error(format!(
                                 "Impossible type assertion: `{assertion_variable}` of type `{asserted_type_id}` can never be `{expected_type_id}`."
@@ -2023,7 +2078,9 @@ where
                                 "The assertion expects `{assertion_variable}` to be `{expected_type_id}`, but no value of type `{asserted_type_id}` can satisfy this."
                             ))
                             .with_help("Check that the correct variable is being passed, or update the assertion type."),
+                            asserted_type.from_docblock(),
                         );
+                        context.collector.report_with_code(code, issue);
                     }
                 }
 
@@ -2200,8 +2257,9 @@ where
     }
 
     if !has_non_redundant_assertion {
-        for issue in pending_redundant_issues {
-            context.collector.report_with_code(IssueCode::RedundantTypeComparison, issue);
+        for (from_docblock, issue) in pending_redundant_issues {
+            let (code, issue) = docblock_variant(IssueCode::RedundantTypeComparison, issue, from_docblock);
+            context.collector.report_with_code(code, issue);
         }
     }
 

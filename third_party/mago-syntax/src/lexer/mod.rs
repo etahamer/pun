@@ -860,8 +860,8 @@ impl<'input> Lexer<'input> {
                     Interpolation::None => {
                         let start = self.input.current_position();
 
-                        if indent > 0 && document_body_at_line_start(&self.input) {
-                            let width = document_leading_indent_width(&self.input, indent);
+                        if !indent.is_empty() && document_body_at_line_start(&self.input) {
+                            let width = document_leading_indent_width(&self.input, indent.len());
                             if width > 0 && !document_line_is_closing_marker(&self.input, width, label) {
                                 let buffer = self.input.consume(width);
                                 let end = self.input.current_position();
@@ -965,8 +965,8 @@ impl<'input> Lexer<'input> {
                 DocumentKind::Nowdoc => {
                     let start = self.input.current_position();
 
-                    if indent > 0 && document_body_at_line_start(&self.input) {
-                        let width = document_leading_indent_width(&self.input, indent);
+                    if !indent.is_empty() && document_body_at_line_start(&self.input) {
+                        let width = document_leading_indent_width(&self.input, indent.len());
                         if width > 0 && !document_line_is_closing_marker(&self.input, width, label) {
                             let buffer = self.input.consume(width);
                             let end = self.input.current_position();
@@ -1492,10 +1492,15 @@ fn read_literal_double_quote_string(input: &Input, prefix_len: usize) -> Option<
 
 /// Measures the indentation of a heredoc/nowdoc closing marker by scanning the
 /// body line by line, starting at `body_offset`, until the first line whose
-/// leading whitespace is followed by the closing `label`. The returned width is
-/// the number of leading space/tab bytes on that line; PHP 7.3 flexible
-/// heredoc/nowdoc strips up to that many columns from every body line.
-fn read_document_indentation(input: &Input, body_offset: usize, label: &[u8], interpolated: bool) -> usize {
+/// leading whitespace is followed by the closing `label`. The returned bytes are
+/// the leading spaces/tabs on that line; PHP 7.3 flexible heredoc/nowdoc strips
+/// up to that many columns from every body line.
+fn read_document_indentation<'src>(
+    input: &Input<'src>,
+    body_offset: usize,
+    label: &[u8],
+    interpolated: bool,
+) -> &'src [u8] {
     let total = input.len();
     let base = input.current_offset();
     let mut position = body_offset;
@@ -1507,7 +1512,7 @@ fn read_document_indentation(input: &Input, body_offset: usize, label: &[u8], in
         }
 
         if label_matches_at(input, position, label, total) {
-            return width;
+            return input.peek(position - width - base, width);
         }
 
         let mut last_was_slash = false;
@@ -1536,7 +1541,7 @@ fn read_document_indentation(input: &Input, body_offset: usize, label: &[u8], in
         }
 
         if position >= total {
-            return 0;
+            return &[];
         }
 
         if *input.read_at(position) == b'\r' && position + 1 < total && *input.read_at(position + 1) == b'\n' {
