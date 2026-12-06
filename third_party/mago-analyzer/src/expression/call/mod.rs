@@ -412,6 +412,39 @@ where
     Ok(())
 }
 
+/// The type of a remembered call, narrowed by the assertions an earlier condition on the same call made. A clause is a
+/// disjunction (`in_array()`'s needle is one of the haystack's values): its type is the union of each alternative's.
+pub(crate) fn narrow_remembered_call<A>(
+    context: &mut Context<'_, '_, A>,
+    block_context: &BlockContext<'_>,
+    assertions: &AssertionSet,
+    mut narrowed: TUnion,
+) -> TUnion
+where
+    A: Arena,
+{
+    for clause in assertions {
+        let mut alternatives = None;
+        for assertion in clause {
+            let candidate = assertion_reconciler::reconcile(
+                context,
+                assertion,
+                Some(&narrowed),
+                None,
+                block_context.flags.inside_loop(),
+                None,
+                false,
+                false,
+            );
+            alternatives = Some(add_optional_union_type(candidate, alternatives.as_ref(), context.codebase));
+        }
+        if let Some(alternatives) = alternatives {
+            narrowed = alternatives;
+        }
+    }
+    narrowed
+}
+
 /// Applies active method call assertions to narrow the return type.
 ///
 /// When inside a conditional like `if ($obj->isValid())` where `isValid` has method call
@@ -445,37 +478,13 @@ where
 
     let method_call_key = concat_word!(this_var, "->", method, "()");
 
-    let mut apply_assertions = |assertions: &AssertionSet| {
-        for clause in assertions {
-            let mut narrowed_type = None;
-            for assertion in clause {
-                let candidate = assertion_reconciler::reconcile(
-                    context,
-                    assertion,
-                    Some(&return_type),
-                    None,
-                    block_context.flags.inside_loop(),
-                    None,
-                    false,
-                    false,
-                );
-
-                narrowed_type = Some(add_optional_union_type(candidate, narrowed_type.as_ref(), context.codebase));
-            }
-
-            if let Some(narrowed_type) = narrowed_type {
-                return_type = narrowed_type;
-            }
-        }
-    };
-
     if method_is_stable && let Some(assertions) = block_context.stable_method_call_assertions.get(&method_call_key) {
-        apply_assertions(assertions);
+        return_type = narrow_remembered_call(context, block_context, assertions, return_type);
         applied.push(assertions.clone());
     }
 
     if let Some(assertions) = block_context.active_method_call_assertions.get(&method_call_key) {
-        apply_assertions(assertions);
+        return_type = narrow_remembered_call(context, block_context, assertions, return_type);
         applied.push(assertions.clone());
     }
 

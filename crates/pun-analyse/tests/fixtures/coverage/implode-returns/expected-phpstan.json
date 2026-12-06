@@ -1,0 +1,75 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "returns.php",
+   "line": 34,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: literal-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 35,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: literal-string&non-falsy-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 36,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 37,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 38,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: literal-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 39,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: lowercase-string&uppercase-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 40,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: literal-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 41,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: literal-string&lowercase-string&uppercase-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 42,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: literal-string&lowercase-string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 43,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: 'a,b'",
+   "tip": null
+  }
+ ]
+}

@@ -16,6 +16,7 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 use crate::expression::call::analyze_invocation_targets;
+use crate::expression::call::narrow_remembered_call;
 use crate::expression::call::method_call::analyze_undocumented_method_return_type;
 use crate::expression::call::method_call::prepare_unresolved_method_targets;
 use crate::expression::call::record_external_method_call;
@@ -23,6 +24,7 @@ use crate::expression::call::record_external_method_call_targets;
 use crate::invocation::Invocation;
 use crate::invocation::InvocationArgumentsSource;
 use crate::invocation::post_process::clear_object_property_narrowings;
+use crate::invocation::post_process::method_has_side_effects;
 use crate::invocation::InvocationTarget;
 use crate::invocation::MethodInvocationKind;
 use crate::invocation::MethodTargetContext;
@@ -30,6 +32,7 @@ use crate::plugin::ExpressionHookResult;
 use crate::plugin::context::HookContext;
 use crate::resolver::static_method::resolve_static_method_targets;
 use crate::utils::expression::expression_is_nullsafe;
+use crate::utils::expression::get_remembered_static_method_call_id;
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodCall<'arena> {
     #[allow(clippy::expect_used)]
@@ -171,6 +174,18 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodCall<'arena> {
         }
 
         let has_resolved_methods = !invocation_targets.is_empty();
+        // TypeSpecifier::callIsNotPure(): a call of static methods without side effects keeps the type an earlier
+        // condition on the same call narrowed, as a function's does (FuncCallHandler); an unknown method does not
+        let remembered_id = (has_resolved_methods
+            && method_resolution.undocumented_methods.is_empty()
+            && invocation_targets.iter().all(|target| {
+                matches!(target, InvocationTarget::FunctionLike { metadata, method_context: Some(_), .. }
+                    if metadata.method_metadata.as_ref().is_some_and(|method| method.is_static)
+                        && !metadata.flags.suspends_fiber())
+                    && !method_has_side_effects(context, target)
+            }))
+        .then(|| get_remembered_static_method_call_id(self, context.resolved_names))
+        .flatten();
 
         record_external_method_call(context, artifacts, &invocation_targets, self.span());
         if !method_resolution.undocumented_methods.is_empty() {
@@ -265,6 +280,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodCall<'arena> {
                 get_error()
             };
             artifacts.set_resolved_expression_type(&self.span(), return_type);
+        }
+
+        if let Some(id) = remembered_id {
+            if let Some(assertions) = block_context.stable_method_call_assertions.get(&id).cloned()
+                && let Some(return_type) = artifacts.get_expression_type(&self.span()).cloned()
+            {
+                let narrowed = narrow_remembered_call(context, block_context, &assertions, return_type);
+                artifacts.set_resolved_expression_type(&self.span(), narrowed);
+            }
+            block_context.stable_method_calls.insert(id);
         }
 
         // StaticCallHandler: a call it reflects no method for (an instance method called statically, an unknown
