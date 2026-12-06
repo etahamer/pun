@@ -4940,3 +4940,6 @@ shape leaves each key optional, so `$v = []; foreach ($ks as $k) { $v[$k] = 1; }
 keys, not required ones. Into an array that is not a constant shape (`array<string, mixed>`), a foreach variable's keys
 still count as written, which the constant-foreach boundary fixtures rely on.
 `crates/pun-analyse/tests/fixtures/coverage/foreach-union-key-writes/` compares the types with PHPStan 2.3.5.
+`statement/loop/foreach.rs` `unroll_array_mutations()` unrolls a sealed keyed constant array too, not only a list, as
+tryProcessUnrolledConstantArrayForeach does for any constant array of up to 16 entries: `foreach (['category' => ...,
+'plan' => ...] as $param => $allowed) { $selected[$param] = ...; }` sets both keys.

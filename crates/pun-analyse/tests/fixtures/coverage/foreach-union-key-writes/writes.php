@@ -60,3 +60,18 @@ function byId(array $rows): int
 
     return count($index);
 }
+
+/**
+ * @param array<string, mixed> $query
+ * @param list<string> $categories
+ */
+function selected(array $query, array $categories): ?string
+{
+    $selected = [];
+    foreach (['category' => $categories, 'plan' => ['start', 'grow']] as $param => $allowed) {
+        $value = $query[$param] ?? null;
+        $selected[$param] = is_string($value) && in_array($value, $allowed, true) ? $value : null;
+    }
+
+    return $selected['category'] ?? $selected['plan'];
+}
