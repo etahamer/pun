@@ -1,15 +1,15 @@
-# Mago PHPDoc syntax 1.65.0: maintained patch
+# Mago PHPDoc syntax 1.65.1: maintained patch
 
 ## Source
 
-The library source and normalized manifest come from the published `mago-phpdoc-syntax` 1.65.0
-package (checksum `c4ed211c2edef6042cfa0c0b825ac69861ec6a796717df6698170a8b85696a13`). Its
+The library source and normalized manifest come from the published `mago-phpdoc-syntax` 1.65.1
+package (checksum `1264d3fab4b9d9acc801deb04f357fa44334e887b375f02d0fef9f2a7ffbff18`). Its
 `.cargo_vcs_info.json` identifies upstream revision
-[`0504138c`](https://github.com/carthage-software/mago/tree/0504138c2116643a55699cf8ab1d5bcb14686880/crates/phpdoc-syntax).
+[`899c0111`](https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/phpdoc-syntax).
 Both license files come from that revision. Registry bookkeeping, the package lockfile, and
 external tests are omitted, along with their manifest targets. The `indoc` development dependency
 remains because the upstream lexer unit tests use it. Sibling Mago dependencies stay pinned to
-`=1.65.0`. The root manifest patches this crate and excludes it from Pun's workspace members.
+`=1.65.1`. The root manifest patches this crate and excludes it from Pun's workspace members.
 
 ## Superseded by upstream 1.62.0
 

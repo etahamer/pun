@@ -1,21 +1,21 @@
-# Mago analyzer 1.65.0: maintained patches
+# Mago analyzer 1.65.1: maintained patches
 
 ## Source
 
 This directory contains the library source and normalized manifest from the published
-`mago-analyzer` 1.65.0 package. The package's `.cargo_vcs_info.json` identifies upstream
-revision `0504138c2116643a55699cf8ab1d5bcb14686880`, directory `crates/analyzer`:
+`mago-analyzer` 1.65.1 package. The package's `.cargo_vcs_info.json` identifies upstream
+revision `899c01112212046842f3e83dc4503d1f1c068215`, directory `crates/analyzer`:
 
-<https://github.com/carthage-software/mago/tree/0504138c2116643a55699cf8ab1d5bcb14686880/crates/analyzer>
+<https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/analyzer>
 
 The crates.io package checksum is
-`ccbec9f913ce58150d48a98e431470e6f5c3432d599eafce35585a253381363c`.
+`ca2def3092caea5351418e376f3604af24402ff3982574a25fe9d075079810ba`.
 `LICENSE-MIT` and `LICENSE-APACHE` come from the same upstream revision.
 
 The copy excludes registry bookkeeping, the package lockfile, upstream test fixtures,
 and benchmarks. The manifest removes those test targets and their development dependencies,
 except `indoc`, which the inline loop-convergence tests need.
-Every sibling `mago-*` dependency remains pinned to `=1.65.0`.
+Every sibling `mago-*` dependency remains pinned to `=1.65.1`.
 The root manifest patches `mago-analyzer` and `mago-codex`, excluding both directories from Pun's workspace members.
 
 

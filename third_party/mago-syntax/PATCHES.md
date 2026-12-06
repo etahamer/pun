@@ -1,14 +1,14 @@
-# Mago syntax 1.65.0: maintained patch
+# Mago syntax 1.65.1: maintained patch
 
 ## Source
 
-The library source and normalized manifest come from the published `mago-syntax` 1.65.0 package
-(checksum `98b4699ee84cc943f0ed6b1576e00d0bf1c64b8b047dc1b3a97998f84395ffa4`). Its
+The library source and normalized manifest come from the published `mago-syntax` 1.65.1 package
+(checksum `67cef2003b38eb86ab72a8528cfcec2e5a4355b9ad3ec6a6c6b69d03a591b3c1`). Its
 `.cargo_vcs_info.json` identifies upstream revision
-[`0504138c`](https://github.com/carthage-software/mago/tree/0504138c2116643a55699cf8ab1d5bcb14686880/crates/syntax).
+[`899c0111`](https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/syntax).
 Both license files come from that revision. Registry bookkeeping, the package lockfile, external
 tests, and benchmarks are omitted, along with their manifest targets and development dependencies.
-Sibling Mago dependencies remain pinned to `=1.65.0`. The root manifest patches this crate and
+Sibling Mago dependencies remain pinned to `=1.65.1`. The root manifest patches this crate and
 excludes its directory from Pun's workspace members.
 
 ## Opening tags within leading shebang text

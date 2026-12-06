@@ -1,14 +1,14 @@
-# Mago codex 1.65.0: maintained patch
+# Mago codex 1.65.1: maintained patch
 
 ## Source
 
-The library source and normalized manifest come from the published `mago-codex` 1.65.0 package
-(checksum `66147a10270438c981be6596ea5f84cdca5fdb60750a8ee7ca92fdc0e1eb0f3b`). Its
+The library source and normalized manifest come from the published `mago-codex` 1.65.1 package
+(checksum `172cc7b01ac70e2f23489b7e88db18e992be3db057b10ce9482a51b770cd5a2d`). Its
 `.cargo_vcs_info.json` identifies upstream revision
-[`0504138c`](https://github.com/carthage-software/mago/tree/0504138c2116643a55699cf8ab1d5bcb14686880/crates/codex).
+[`899c0111`](https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/codex).
 Both license files come from that revision. Registry bookkeeping, the package lockfile, external
 tests, and benchmarks are omitted, along with their manifest targets and development dependencies.
-Sibling Mago dependencies remain pinned to `=1.65.0`. The root manifest patches this crate and
+Sibling Mago dependencies remain pinned to `=1.65.1`. The root manifest patches this crate and
 excludes its directory from Pun's workspace members.
 
 
