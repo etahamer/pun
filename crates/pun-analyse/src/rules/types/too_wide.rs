@@ -90,7 +90,7 @@ fn body(
     if !native && ends.iter().any(|e| !e.flow.always) {
         types.push(Type::Null);
     }
-    let actual = union(types);
+    let actual = declared::with_classes(c, || union(types));
     if let [only] = r.returns.as_slice()
         && only
             .value
@@ -214,7 +214,8 @@ pub(in super::super) fn closure(c: &mut Checker, f: &Closure) {
         return;
     }
     let ret = native(c, hint);
-    anonymous(c, f.span(), &union(types), &ret);
+    let actual = declared::with_classes(c, || union(types));
+    anonymous(c, f.span(), &actual, &ret);
 }
 
 pub(in super::super) fn arrow_function(c: &mut Checker, f: &ArrowFunction) {
@@ -407,7 +408,7 @@ pub(in super::super) fn properties(
             if !known || types.is_empty() {
                 continue;
             }
-            let actual = union(types);
+            let actual = declared::with_classes(c, || union(types));
             let described =
                 declared::with_classes(c, || ret.describe(recommended_level(&ret, None)));
             let kind = if static_ {
