@@ -548,15 +548,11 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
             .as_bytes()
             .eq_ignore_ascii_case(b"RecursiveIteratorIterator")
     }) {
-        for offsets in class.template_extended_offsets.values_mut() {
-            offsets
-                .iter_mut()
-                .for_each(|t| *t = mago_codex::ttype::get_explicit_mixed());
-        }
-        for parameters in class.template_extended_parameters.values_mut() {
-            parameters
-                .values_mut()
-                .for_each(|t| *t = mago_codex::ttype::get_explicit_mixed());
+        let offsets = class.template_extended_offsets.values_mut().flatten();
+        let parameters =
+            (class.template_extended_parameters.values_mut()).flat_map(|p| p.values_mut());
+        for t in offsets.chain(parameters) {
+            *t = mago_codex::ttype::get_explicit_mixed();
         }
     }
     for ((class, name), method) in &mut metadata.function_likes {
