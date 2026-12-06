@@ -54,8 +54,8 @@ use crate::expression::assignment::static_property_assignment;
 use crate::utils::expression::array::ArrayTarget;
 use crate::utils::expression::array::get_array_target_type_given_index;
 use crate::utils::expression::get_block_expression_id;
-use crate::utils::expression::get_index_id;
 use crate::utils::expression::get_root_expression_id;
+use crate::utils::expression::get_index_id;
 
 pub(crate) fn analyze<'ctx, 'arena, A>(
     context: &mut Context<'ctx, 'arena, A>,
@@ -117,7 +117,7 @@ where
     });
 
     let key_values = index_type.as_deref().map(get_index_literal_types).unwrap_or_default();
-    let definite = writes_every_key(block_context, &key_values, current_index);
+    let definite = writes_every_key(block_context, &key_values, current_index, &root_array_type);
 
     let mut root_array_type = Rc::unwrap_or_clone(root_array_type);
     // AssignHandler::produceArrayDimFetchAssignValueToWrite(): a container that is neither mixed nor an array is
@@ -1081,7 +1081,7 @@ where
 
         let key_values =
             if let Some(index_type) = index_type.as_ref() { get_index_literal_types(index_type) } else { vec![] };
-        let definite = writes_every_key(block_context, &key_values, last_array_expression_index);
+        let definite = writes_every_key(block_context, &key_values, last_array_expression_index, &array_expr_type);
 
         let array_expr_id =
             get_block_expression_id(array_target.get_array(), context, block_context).map(|var_var_id| {
@@ -1129,9 +1129,24 @@ where
     Ok(last_array_expression_index)
 }
 
-fn writes_every_key(block_context: &BlockContext<'_>, key_values: &[TAtomic], index: Option<&Expression<'_>>) -> bool {
+// Pun: as ConstantArrayType::setOffsetValueType(), a union of keys written into a constant shape leaves each key
+// optional, foreach variable or not (`$v = []; foreach ($ks as $k) { $v[$k] = 1; }` is `array{a?: 1, b?: 1}`). Into
+// another array, a foreach variable's keys still count as written.
+fn writes_every_key(
+    block_context: &BlockContext<'_>,
+    key_values: &[TAtomic],
+    index: Option<&Expression<'_>>,
+    container: &TUnion,
+) -> bool {
+    let constant_shape = !container.types.is_empty()
+        && container.types.iter().all(|atomic| match atomic {
+            TAtomic::Array(TArray::Keyed(keyed)) => keyed.parameters.is_none(),
+            TAtomic::Array(TArray::List(list)) => list.element_type.is_never(),
+            _ => false,
+        });
     key_values.len() == 1
-        || index.and_then(get_root_expression_id).is_some_and(|id| block_context.foreach_variables.contains(&id))
+        || (!constant_shape
+            && index.and_then(get_root_expression_id).is_some_and(|id| block_context.foreach_variables.contains(&id)))
 }
 
 fn get_index_literal_types(expression_index_type: &TUnion) -> Vec<TAtomic> {

@@ -4930,3 +4930,13 @@ if ($isFallback) { $stored = 60; }` still tied `$isFallback` to `$stored === nul
 { return 0; }` `! $isFallback` was reported as always true (shipfastlabs/pun#262). PHPStan's
 `MutatingScope::assignVariable()` drops a conditional expression that depends on the assigned variable.
 `crates/pun-analyse/tests/reassigned_dependency.rs` covers it against PHPStan 2.3.5.
+
+## A union of keys written into a constant shape in a foreach
+
+`expression/assignment/array_assignment.rs` `writes_every_key()`: upstream counts a write through a foreach variable as
+writing every key of its union. As ConstantArrayType::setOffsetValueType(), a union of keys written into a constant
+shape leaves each key optional, so `$v = []; foreach ($ks as $k) { $v[$k] = 1; }` with `$k` `'a'|'b'` is
+`array{}|array{a?: 1, b?: 1}`, and a foreach over a constant list too long to unroll (17 entries or more) gives optional
+keys, not required ones. Into an array that is not a constant shape (`array<string, mixed>`), a foreach variable's keys
+still count as written, which the constant-foreach boundary fixtures rely on.
+`crates/pun-analyse/tests/fixtures/coverage/foreach-union-key-writes/` compares the types with PHPStan 2.3.5.
