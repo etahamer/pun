@@ -1,0 +1,82 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "returns.php",
+   "line": 27,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int|false",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 29,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 32,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 34,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: false",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 35,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: 1|2.5|'a'",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 36,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int|string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 37,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int|false",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 38,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int|string",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 39,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int|string|false",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 40,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 42,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: 1|false",
+   "tip": null
+  }
+ ]
+}
