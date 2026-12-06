@@ -34,6 +34,7 @@ On its first run, `vendor/bin/pun` downloads the release binary for your platfor
 
 ## Requirements
 
+- Linux or macOS, on x86_64 or arm64. The Linux binary is static, so it runs on glibc and musl (Alpine) systems alike. There is no Windows binary: on Windows, run Pun inside WSL.
 - Your project targets PHP 8.3 or later.
 - Format, lint, and analyse need no PHP or Node.js.
 - Blade formatting needs Node.js with Prettier, unless you set `blade = "native"`. See [`[format] blade`](/docs/configuration/pun-toml#format).
