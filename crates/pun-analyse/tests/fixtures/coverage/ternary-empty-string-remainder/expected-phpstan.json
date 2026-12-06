@@ -1,0 +1,40 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "remainder.php",
+   "line": 14,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{name: string}",
+   "tip": null
+  },
+  {
+   "file": "remainder.php",
+   "line": 24,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{name: string}",
+   "tip": null
+  },
+  {
+   "file": "remainder.php",
+   "line": 34,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{name: string}",
+   "tip": null
+  },
+  {
+   "file": "remainder.php",
+   "line": 44,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{name: string}",
+   "tip": null
+  },
+  {
+   "file": "remainder.php",
+   "line": 45,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: non-empty-string",
+   "tip": null
+  }
+ ]
+}

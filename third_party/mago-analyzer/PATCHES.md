@@ -4930,3 +4930,10 @@ if ($isFallback) { $stored = 60; }` still tied `$isFallback` to `$stored === nul
 { return 0; }` `! $isFallback` was reported as always true (shipfastlabs/pun#262). PHPStan's
 `MutatingScope::assignVariable()` drops a conditional expression that depends on the assigned variable.
 `crates/pun-analyse/tests/reassigned_dependency.rs` covers it against PHPStan 2.3.5.
+
+## Ternary remainder of a string without the empty string
+
+`expression/assignment/mod.rs` `ternary_assignment_conditions()`: as TypeCombinator::remove(), a possibly empty string
+arm minus the other arm's `''` is `non-empty-string`. `$n = is_array($s) ? $s['name'] : ''` with `name: string` then
+records that `$n` being a `non-empty-string` proves the truthy arm, so `if ($n === '') { continue; }` leaves `$s` an
+array, as in PHPStan. `crates/pun-analyse/tests/fixtures/coverage/ternary-empty-string-remainder/` compares the types.
