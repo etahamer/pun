@@ -1,5 +1,6 @@
 //! Orchestra Testbench's `testbench.yaml`. When a package is analysed from its own root, Larastan's
-//! ApplicationResolver boots the Testbench skeleton with the `providers` the file lists (Config::loadFromYaml()).
+//! ApplicationResolver boots the Testbench skeleton with the `providers` and the `env` the file lists
+//! (Config::loadFromYaml()).
 
 use std::path::{Path, PathBuf};
 
@@ -85,4 +86,10 @@ pub(crate) fn providers(root: &Path) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// The `env` lines of `testbench.yaml` (`AUTH_MODEL='App\User'`), which Testbench's LoadEnvironmentVariablesFromArray
+/// sets before the skeleton's config files read them.
+pub(crate) fn env(root: &Path) -> Vec<String> {
+    package(root).map_or_else(Vec::new, |package| sequence(package, "env"))
 }
