@@ -1047,6 +1047,57 @@ fn phpstan_baseline_extensions_options_and_ignores() {
     );
 }
 
+/// Larastan included through a package's shared config (only `includes` and `parameters`, its include relative to
+/// it, as PHPStan resolves it) migrates as the direct include does; a package config with services is still an
+/// extension Pun doesn't have built in.
+#[test]
+fn phpstan_shared_config_in_a_package_is_followed() {
+    let Some(larastan) = oracle("phpstan/vendor/larastan/larastan") else {
+        return;
+    };
+    let lock = r#"{"packages":[{"name":"laravel/framework","version":"v13.0.0"}],"packages-dev":[{"name":"larastan/larastan","version":"v3.16.0"}]}"#;
+    let shared = "vendor/acme/standards/resources/phpstan-package.neon";
+    let run = |name: &str, neon: &str, package: &str| {
+        let d = project(
+            name,
+            &[
+                ("phpstan.neon", neon),
+                (shared, package),
+                ("composer.lock", lock),
+                ("src/a.php", "<?php\n"),
+            ],
+        );
+        std::fs::create_dir_all(d.join("vendor/larastan")).unwrap();
+        std::os::unix::fs::symlink(&larastan, d.join("vendor/larastan/larastan")).unwrap();
+        let (out, _, code) = pun(&d, &["migrate", "--yes", "--from", "phpstan"]);
+        assert_eq!(code, Some(0), "{out}");
+        (out, read(&d, "pun.toml"))
+    };
+    let (out, toml) = run(
+        "phpstan-larastan-direct",
+        "includes:\n    - vendor/larastan/larastan/extension.neon\nparameters:\n    level: 6\n    paths:\n        - src\n",
+        "",
+    );
+    assert!(!toml.contains("\"laravel\" = \"off\""), "{toml}");
+    let via_package = run(
+        "phpstan-larastan-shared",
+        &format!("includes:\n    - {shared}\nparameters:\n    paths:\n        - src\n"),
+        "includes:\n    - ../../../larastan/larastan/extension.neon\n\nparameters:\n    level: 6\n",
+    );
+    assert_eq!(via_package, (out, toml));
+    let (out, _) = run(
+        "phpstan-larastan-extension",
+        &format!(
+            "includes:\n    - {shared}\nparameters:\n    level: 6\n    paths:\n        - src\n"
+        ),
+        "includes:\n    - ../../../larastan/larastan/extension.neon\n\nservices:\n    -\n        class: Acme\\Standards\\Rule\n        tags:\n            - phpstan.rules.rule\n",
+    );
+    assert!(
+        out.contains("   a PHPStan extension Pun doesn't have built in\n     acme/standards\n"),
+        "{out}"
+    );
+}
+
 /// rector.php read through Rector 2.9.2 (`.oracle/rector-bin`): its paths become `[lint] exclude` for the files
 /// outside them, a rule skipped for a path an override, and what Pun can't run is listed (a reason shared by more
 /// than three rules once, with the count).
