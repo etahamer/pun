@@ -48,9 +48,9 @@ static LOAD_VIEWS_FROM: LazyLock<pcre2::bytes::Regex> = LazyLock::new(|| {
     .expect("loadViewsFrom pattern")
 });
 
-/// The namespaces the app's and the discovered packages' providers register, as Larastan's booted application has
-/// them: FileViewFinder looks in the app's `resources/views/vendor/<namespace>` before the provider's directory
-/// (ServiceProvider::loadViewsFrom()). Read once per project root.
+/// The namespaces the app's, the discovered packages' and `testbench.yaml`'s providers register, as Larastan's booted
+/// application has them: FileViewFinder looks in the app's `resources/views/vendor/<namespace>` before the
+/// provider's directory (ServiceProvider::loadViewsFrom()). Read once per project root.
 fn hints(root: &Path) -> std::sync::Arc<Vec<(String, Vec<PathBuf>)>> {
     static HINTS: LazyLock<
         std::sync::Mutex<
@@ -65,6 +65,7 @@ fn hints(root: &Path) -> std::sync::Arc<Vec<(String, Vec<PathBuf>)>> {
         .or_insert_with(|| {
             let mut providers = crate::php_files(&root.join("app/Providers"), &["php".to_string()]);
             providers.extend(super::macros::discovered_providers(root));
+            providers.extend(super::testbench::providers(root));
             let mut hints: Vec<(String, Vec<PathBuf>)> = Vec::new();
             for provider in providers {
                 let (Ok(code), Some(dir)) = (std::fs::read(&provider), provider.parent()) else {

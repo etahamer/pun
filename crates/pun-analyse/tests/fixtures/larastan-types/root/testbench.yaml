@@ -1,0 +1,2 @@
+providers:
+  - App\Providers\PunTestbenchViewsProvider

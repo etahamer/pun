@@ -69,31 +69,39 @@ pub(crate) fn discovered_providers(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for provider in providers.into_iter().flatten().filter_map(|p| p.as_str()) {
-            for (prefix, directories) in psr4 {
-                let Some(rest) = provider
-                    .trim_start_matches('\\')
-                    .strip_prefix(prefix.as_str())
-                else {
-                    continue;
-                };
-                let directories = match directories {
-                    serde_json::Value::String(directory) => vec![directory.as_str()],
-                    other => other
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|d| d.as_str())
-                        .collect(),
-                };
-                let file = format!("{}.php", rest.replace('\\', "/"));
-                files.extend(
-                    directories
-                        .into_iter()
-                        .map(|directory| composer.join(path).join(directory).join(&file))
-                        .filter(|file| file.is_file()),
-                );
-            }
+            files.extend(psr4_files(psr4, &composer.join(path), provider));
         }
+    }
+    files
+}
+
+/// The files a composer.json `psr-4` map, relative to `base`, autoloads `class` from.
+pub(crate) fn psr4_files(
+    psr4: &serde_json::Map<String, serde_json::Value>,
+    base: &Path,
+    class: &str,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for (prefix, directories) in psr4 {
+        let Some(rest) = class.trim_start_matches('\\').strip_prefix(prefix.as_str()) else {
+            continue;
+        };
+        let directories = match directories {
+            serde_json::Value::String(directory) => vec![directory.as_str()],
+            other => other
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.as_str())
+                .collect(),
+        };
+        let file = format!("{}.php", rest.replace('\\', "/"));
+        files.extend(
+            directories
+                .into_iter()
+                .map(|directory| base.join(directory).join(&file))
+                .filter(|file| file.is_file()),
+        );
     }
     files
 }
