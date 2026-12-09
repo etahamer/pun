@@ -1,0 +1,53 @@
+{
+  "level": 5,
+  "errors": [
+    {
+      "line": 52,
+      "identifier": "phpstan.dumpType",
+      "message": "Dumped type: array{3: EmptyGenericArguments\\Box<*NEVER*>}",
+      "tip": null
+    },
+    {
+      "line": 63,
+      "identifier": "phpstan.dumpType",
+      "message": "Dumped type: EmptyGenericArguments\\ArrayBox<*NEVER*>",
+      "tip": null
+    },
+    {
+      "line": 64,
+      "identifier": "argument.unresolvableType",
+      "message": "Parameter #2 $v of method EmptyGenericArguments\\Values::valueOf() contains unresolvable type.",
+      "tip": null
+    },
+    {
+      "line": 65,
+      "identifier": "argument.unresolvableType",
+      "message": "Parameter #2 $v of method EmptyGenericArguments\\Values::valueOf() contains unresolvable type.",
+      "tip": null
+    },
+    {
+      "line": 67,
+      "identifier": "argument.type",
+      "message": "Parameter #2 $v of method EmptyGenericArguments\\Values::valueOf() expects 1, 0 given.",
+      "tip": null
+    },
+    {
+      "line": 84,
+      "identifier": "deadCode.unreachable",
+      "message": "Unreachable statement - code above always terminates.",
+      "tip": null
+    },
+    {
+      "line": 90,
+      "identifier": "argument.type",
+      "message": "Parameter #1 ...$arg1 of function max expects non-empty-array, array{} given.",
+      "tip": "array{} is empty."
+    },
+    {
+      "line": 92,
+      "identifier": "phpstan.dumpType",
+      "message": "Dumped type: 'reachable'",
+      "tip": null
+    }
+  ]
+}

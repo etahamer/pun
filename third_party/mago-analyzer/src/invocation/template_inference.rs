@@ -40,7 +40,7 @@ use mago_codex::ttype::expander::get_signature_of_function_like_identifier;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::get_array_value_parameter;
 use mago_codex::ttype::get_iterable_parameters;
-use mago_codex::ttype::get_never;
+use mago_codex::ttype::get_explicit_never;
 use mago_codex::ttype::get_specialized_template_type;
 use mago_codex::ttype::template::GenericTemplate;
 use mago_codex::ttype::template::TemplateResult;
@@ -268,7 +268,9 @@ fn infer_templates_from_input_and_container_types<A>(
                 for input_atomic in residual_input_type.types.as_ref() {
                     if let TAtomic::Array(input_array) = input_atomic {
                         // ArrayType::inferTemplateTypes() includes empty arrays: both iterable
-                        // parameters are never. ConstantArrayType instead matches known keys.
+                        // parameters are never, explicitly so (ConstantArrayType::getIterableKeyType()
+                        // and getIterableValueType() are `new NeverType(true)`), which no unresolvable
+                        // type check reports. ConstantArrayType instead matches known keys.
                         let is_generic_array = match container_array {
                             TArray::Keyed(keyed) => keyed.known_items.is_none(),
                             TArray::List(list) => list.known_elements.is_none(),
@@ -279,7 +281,7 @@ fn infer_templates_from_input_and_container_types<A>(
                                 infer_templates_from_input_and_container_types(
                                     context,
                                     parameter,
-                                    &get_never(),
+                                    &get_explicit_never(),
                                     template_result,
                                     options,
                                     violations,
@@ -620,9 +622,13 @@ fn infer_templates_from_input_and_container_types<A>(
                     // IterableType::inferTemplateTypes() infers nothing from a type that is not iterable (a
                     // `Closure` beside `iterable<TKey, TValue>|(Closure(): Generator<TKey, TValue>)`), and the
                     // union's other members still infer from it
-                    let Some(input_params) = get_iterable_parameters(input_atomic, context.codebase) else {
+                    let Some(mut input_params) = get_iterable_parameters(input_atomic, context.codebase) else {
                         continue;
                     };
+                    // an empty array's iterable parameters are explicit nevers, as above
+                    if input_atomic.is_empty_array() {
+                        input_params = (get_explicit_never(), get_explicit_never());
+                    }
 
                     infer_templates_from_input_and_container_types(
                         context,

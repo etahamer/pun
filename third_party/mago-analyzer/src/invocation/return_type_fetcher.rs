@@ -7,6 +7,7 @@ use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::template::TemplateResult;
+use mago_codex::ttype::union::NeverKind;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::ttype::wrap_atomic;
 use mago_word::WordMap;
@@ -37,7 +38,7 @@ where
     A: Arena,
 {
     let in_body = block_context.scope.get_function_like().is_some();
-    let declared = fetch_declared_invocation_return_type(context, invocation, template_result, parameters, in_body);
+    let mut declared = fetch_declared_invocation_return_type(context, invocation, template_result, parameters, in_body);
     // PHPStan resolves forwarding as a value rewrite after reading the builtin's mixed acceptor.
     // Mago's prelude instead expresses that rewrite as a generic return; it must not become an exit edge.
     let forwarded = matches!(
@@ -46,6 +47,18 @@ where
             if name.as_bytes().eq_ignore_ascii_case(b"call_user_func")
                 || name.as_bytes().eq_ignore_ascii_case(b"call_user_func_array")
     );
+    // Likewise PHPStan's built-in signatures (functionMap.php) are not generic where Mago's prelude is: `array_rand([])`,
+    // `max([])` or `array_reduce([], ...)` resolve the prelude's template to the empty array's explicit never. A built-in
+    // not declared `never` keeps that bottom implicit, so neither the call nor its statement becomes an exit edge. A
+    // nonaccepting never (`call_user_func(fn () => exit())`) comes from the callback, not from an empty array.
+    if declared.never_kind() == Some(NeverKind::Explicit)
+        && invocation.target.get_function_like_metadata().is_some_and(|metadata| {
+            metadata.flags.is_built_in()
+                && !metadata.return_type_metadata.as_ref().is_some_and(|declared| declared.type_union.is_explicit_never())
+        })
+    {
+        declared.set_never_kind(NeverKind::Implicit);
+    }
     let always_terminates = declared.is_explicit_never() && !forwarded;
     // Forwarding uses the callback's scope-aware acceptor too, not its inaccessible generic R bound.
     let declared = if forwarded

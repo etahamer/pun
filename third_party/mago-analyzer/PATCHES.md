@@ -5034,3 +5034,20 @@ itself, so the bound keeps both ignore flags when the input is benevolent and ev
 with mixed operands is `(array|float|int)`, which passes to an `int` parameter, where it was `array|float|int`. A bound
 of only some members stays a plain union, as PHPStan's filtered `TypeCombinator::union()` is.
 `crates/pun-analyse/tests/benevolent_template_bounds.rs` covers it against PHPStan 2.3.5.
+
+## Templates inferred from an empty array
+
+`invocation/template_inference.rs` `infer_templates_from_input_and_container_types()` infers a template from an empty
+array input (an `array<TValue>` or `iterable<TValue>` container) as PHPStan's explicit never, where it was Mago's
+implicit never. PHPStan's `ConstantArrayType::getIterableKeyType()` and `getIterableValueType()` return
+`new NeverType(true)` for `[]`, and `UnresolvableTypeHelper` only reports an implicit never. `new Box()` with an
+optional `iterable<TValue> $items = []`, like Laravel's `new Collection`, is `Box<*NEVER*>`, and passing
+`[3 => new Box()]` to `array_values()` or a `@template` function no longer reports `argument.unresolvableType`.
+A user function's template return resolved to that explicit never ends the statement, as in PHPStan
+(`firstKey([])` with `@return K`). `invocation/return_type_fetcher.rs` keeps a built-in function's resolved return
+the implicit never it was when that never is the accepting explicit kind and the built-in's own declared return is
+not `never` (a callback's nonaccepting `exit()` through `call_user_func()` still terminates): PHPStan reads built-ins from `functionMap.php`,
+which is not generic where Mago's prelude is, so `array_rand([])`, `max([])` and `array_reduce([], ...)` stay
+reachable.
+`crates/pun-analyse/tests/empty_generic_arguments.rs` covers it, with `value-of<T>` controls that still report and a
+user function and `array_rand([])` for reachability, against PHPStan 2.3.5.
