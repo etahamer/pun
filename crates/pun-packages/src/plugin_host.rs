@@ -232,6 +232,12 @@ impl Dispatcher {
         self.scripts.echo = on;
     }
 
+    /// `-q` (print nothing but the warnings Composer prints anyway) and `-v` (name each command's event).
+    pub fn verbosity(&mut self, quiet: bool, verbose: bool) {
+        self.scripts.quiet = quiet;
+        self.scripts.verbose = verbose;
+    }
+
     /// Sets the scripts' timeout in seconds (0 for none), as `run-script --timeout` does.
     pub fn timeout(&mut self, seconds: u64) {
         self.scripts.timeout = seconds;

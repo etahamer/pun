@@ -1,0 +1,40 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "replace.php",
+   "line": 25,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array<string>|string|null)",
+   "tip": null
+  },
+  {
+   "file": "replace.php",
+   "line": 26,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array<string>|string|null)",
+   "tip": null
+  },
+  {
+   "file": "replace.php",
+   "line": 27,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array<string>|string|null)",
+   "tip": null
+  },
+  {
+   "file": "replace.php",
+   "line": 28,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string|null",
+   "tip": null
+  },
+  {
+   "file": "replace.php",
+   "line": 29,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string|null",
+   "tip": null
+  }
+ ]
+}

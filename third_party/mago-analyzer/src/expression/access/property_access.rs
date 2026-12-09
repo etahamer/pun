@@ -117,6 +117,12 @@ where
         && let Some(property_access_id) = &property_access_id
         && let Some(existing_type) = block_context.locals.get(property_access_id).cloned()
         && !expression_has_observable_side_effect(object)
+        && (is_null_safe
+            || block_context.flags.inside_isset()
+            || !block_context.unchecked_property_ids.contains(property_access_id)
+            || !get_block_expression_id(object, context, block_context)
+                .and_then(|object_id| block_context.locals.get(&object_id))
+                .is_some_and(|object_type| object_type.has_null()))
     {
         // A holder replaces the fetch's value, not the evaluation of its operands.
         let was_inside_general_use = block_context.flags.inside_general_use();
@@ -279,6 +285,12 @@ where
 
     let resulting_type = Rc::new(resulting_type);
     if remember && let Some(property_access_id) = property_access_id {
+        if !is_null_safe && resolution_result.encountered_null && block_context.flags.inside_isset() {
+            block_context.unchecked_property_ids.insert(property_access_id);
+        } else {
+            block_context.unchecked_property_ids.remove(&property_access_id);
+        }
+
         block_context.locals.insert(property_access_id, Rc::clone(&resulting_type));
     }
 
@@ -403,6 +415,7 @@ where
             if !block_context.is_enclosing_scope_deprecated() {
                 report_deprecated_property(
                     context,
+                    &block_context.scope,
                     resolution.declaring_class,
                     resolution.property,
                     property_selector.span(),

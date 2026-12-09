@@ -203,6 +203,9 @@ pub fn from_phpstan(root: &Path, config: &Path) -> Result<Phpstan> {
         if files.unreadable_php.borrow().contains_key(inc) {
             continue;
         }
+        if shared_config(root, inc) {
+            continue;
+        }
         let rel = relative(root, inc);
         match package(&rel) {
             Some(pkg) if pkg == "phpstan/phpstan" => {
@@ -237,7 +240,7 @@ pub fn from_phpstan(root: &Path, config: &Path) -> Result<Phpstan> {
     out.unsupported
         .extend(custom_classes(root, config, &includes));
     let packages: Vec<&String> = (includes.iter())
-        .filter(|i| package(&relative(root, i)).is_some())
+        .filter(|i| package(&relative(root, i)).is_some() && !shared_config(root, i))
         .collect();
     let mut text = String::from("includes:\n");
     for inc in &packages {
@@ -359,7 +362,7 @@ fn includes(root: &Path, config: &Path, o: &Options) -> Vec<String> {
                 pun_phpstan::php::normalize_path(&dir.join(inc).display().to_string())
             };
             out.push(path.clone());
-            if package(&relative(root, &path)).is_none() {
+            if package(&relative(root, &path)).is_none() || shared_config(root, &path) {
                 todo.push(path);
             }
         }
@@ -372,6 +375,16 @@ fn neon(file: &str) -> Array {
         .and_then(|b| pun_phpstan::neon::decode_bytes(&b).ok())
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
+}
+
+/// A config in a package that is not a PHPStan extension but a shared setup (only `includes` and `parameters`), such as
+/// a coding-standard package's `phpstan.neon`: PHPStan loads it as one of the project's own configs, so its includes
+/// (relative to it) are followed and its parameters migrated.
+fn shared_config(root: &Path, path: &str) -> bool {
+    !path.starts_with("phar://")
+        && package(&relative(root, path))
+            .is_some_and(|pkg| pkg != "phpstan/phpstan" && !BUILT_IN.iter().any(|b| b.0 == pkg))
+        && (neon(path).keys()).all(|k| matches!(k.as_string().as_str(), "includes" | "parameters"))
 }
 
 fn package(rel: &str) -> Option<String> {
@@ -442,7 +455,9 @@ fn custom_classes(root: &Path, config: &Path, includes: &[String]) -> Vec<(Strin
     }
     let own = std::iter::once(config.display().to_string()).chain(
         (includes.iter())
-            .filter(|i| package(&relative(root, i)).is_none() && !is_baseline(i))
+            .filter(|i| {
+                (package(&relative(root, i)).is_none() || shared_config(root, i)) && !is_baseline(i)
+            })
             .cloned(),
     );
     let mut out: Vec<(String, String)> = vec![];
@@ -487,7 +502,9 @@ fn custom_classes(root: &Path, config: &Path, includes: &[String]) -> Vec<(Strin
 fn own_parameters(root: &Path, config: &Path, includes: &[String]) -> BTreeSet<String> {
     let own = std::iter::once(config.display().to_string()).chain(
         (includes.iter())
-            .filter(|i| package(&relative(root, i)).is_none() && !is_baseline(i))
+            .filter(|i| {
+                (package(&relative(root, i)).is_none() || shared_config(root, i)) && !is_baseline(i)
+            })
             .cloned(),
     );
     own.flat_map(|file| {

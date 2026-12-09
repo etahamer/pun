@@ -1,0 +1,89 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "iterators.php",
+   "line": 13,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 14,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 28,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 29,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: SplFileInfo|string",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 32,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 33,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 34,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 35,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array<mixed>",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 37,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 38,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: mixed",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 41,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string",
+   "tip": null
+  },
+  {
+   "file": "iterators.php",
+   "line": 42,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int",
+   "tip": null
+  }
+ ]
+}

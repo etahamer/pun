@@ -70,6 +70,7 @@ pub(super) fn registry(
     registry.register_function_provider(ParseUrl);
     registry.register_function_provider(MinMax);
     registry.register_function_provider(Pow);
+    registry.register_function_provider(super::implode::Implode);
     registry.register_function_provider(MbConvertEncoding);
     registry.register_function_provider(
         mago_analyzer::plugin::libraries::stdlib::constant::ConstantProvider,
@@ -84,6 +85,7 @@ pub(super) fn registry(
     registry.register_function_provider(super::proc_open::ProcOpen);
     registry.register_function_provider(super::compact::Compact);
     registry.register_function_provider(super::array_sum::ArraySum);
+    registry.register_function_provider(super::current::Current);
     registry.register_function_provider(super::range::Range);
     registry.register_function_provider(super::array_merge::ArrayMerge);
     registry.register_function_provider(super::argument_based::ArgumentBased);
@@ -2189,8 +2191,12 @@ impl FunctionReturnTypeProvider for ReplaceOfMixed {
                 mago_codex::ttype::get_string()
             });
         }
+        // `preg_replace()`'s functionMap return is the conditional `($subject is array ? array<string>|null :
+        // string|null)`: a mixed subject resolves it to both branches, as a benevolent union
         if name.starts_with("preg_") {
-            return None;
+            return Some(benevolent(crate::larastan::config::type_from_text(
+                b"array<string>|string|null",
+            )?));
         }
         let [variant] = super::reflection::builtins(80400)
             .functions

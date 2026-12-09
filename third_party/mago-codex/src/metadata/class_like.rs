@@ -149,6 +149,8 @@ pub struct ClassLikeMetadata {
     pub mixins: Vec<TypeMetadata>,
     #[cfg_attr(feature = "serde", serde(default))]
     declared_mixin_count: Option<usize>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub yield_type: Option<TypeMetadata>,
     pub version_constraint: VersionConstraint,
 }
 
@@ -256,6 +258,7 @@ impl ClassLikeMetadata {
             imported_type_aliases: WordMap::default(),
             mixins: Vec::default(),
             declared_mixin_count: None,
+            yield_type: None,
             version_constraint: VersionConstraint::unconstrained(),
         }
     }

@@ -72,8 +72,13 @@ pub fn verify(
 fn root_package(manifest: &Map<String, Value>, arena: &mut Vec<Package>) -> Result<Vec<usize>> {
     let mut root = manifest.clone();
     root.entry("name").or_insert_with(|| "__root__".into());
-    root.entry("version")
-        .or_insert_with(|| "1.0.0+no-version-set".into());
+    // `RootPackageLoader::load`: composer.json's version, else `COMPOSER_ROOT_VERSION`.
+    let env_version = crate::installed::root_version(&|k| std::env::var(k).ok());
+    root.entry("version").or_insert_with(|| {
+        env_version
+            .unwrap_or_else(|| "1.0.0+no-version-set".into())
+            .into()
+    });
     root.remove("require");
     root.remove("require-dev");
     load(root, Origin::Root, arena)

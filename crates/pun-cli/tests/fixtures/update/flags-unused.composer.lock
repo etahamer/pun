@@ -1,0 +1,38 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "fb6e313be8d60a1eb2cb2fba83d182cf",
+    "packages": [
+        {
+            "name": "acme/b",
+            "version": "1.0.0",
+            "type": "library"
+        },
+        {
+            "name": "acme/d",
+            "version": "1.0.0",
+            "require": {
+                "acme/b": "^1.0"
+            },
+            "type": "library"
+        }
+    ],
+    "packages-dev": [
+        {
+            "name": "acme/e",
+            "version": "1.0.0",
+            "type": "library"
+        }
+    ],
+    "aliases": [],
+    "minimum-stability": "stable",
+    "stability-flags": {},
+    "prefer-stable": false,
+    "prefer-lowest": false,
+    "platform": {},
+    "platform-dev": {},
+    "plugin-api-version": "2.11.0"
+}

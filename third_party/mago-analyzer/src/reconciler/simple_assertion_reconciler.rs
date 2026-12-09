@@ -34,6 +34,7 @@ use mago_codex::ttype::comparator::atomic_comparator;
 use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::get_arraykey;
 use mago_codex::ttype::get_callable_array;
+use mago_codex::ttype::get_callable_string;
 use mago_codex::ttype::get_closed_resource;
 use mago_codex::ttype::get_empty;
 use mago_codex::ttype::get_explicit_mixed;
@@ -137,6 +138,8 @@ where
 
         match assertion_type {
             TAtomic::Scalar(TScalar::Generic) => {
+                let existing_var_type = &callables_as_callable_strings(existing_var_type);
+
                 return intersect_simple!(
                     TAtomic::Scalar(_),
                     TAtomic::Mixed(_),
@@ -603,9 +606,13 @@ where
             },
             TAtomic::GenericParameter(generic_parameter) => {
                 did_remove_type = true;
-                if let Some(atomic) = map_generic_constraint_or_else(generic_parameter, get_null, |constraint| {
-                    intersect_resource(context, assertion, constraint, None, false, None, resource_to_intersection)
-                }) {
+                if let Some(atomic) = map_generic_constraint_or_else(
+                    generic_parameter,
+                    || TUnion::from_atomic(TAtomic::Resource(resource_to_intersection)),
+                    |constraint| {
+                        intersect_resource(context, assertion, constraint, None, false, None, resource_to_intersection)
+                    },
+                ) {
                     acceptable_types.push(atomic);
                 }
             }
@@ -678,9 +685,9 @@ where
         } else if let TAtomic::Callable(_) = atomic {
             did_remove_type = true;
 
-            let mut intersection = TDerivedIntersection::new(get_object());
-            intersection.add_intersection_type(atomic.clone());
-            object_types.push(TAtomic::Derived(TDerived::Intersection(intersection)));
+            let mut callable_object = TAtomic::Object(TObject::new_has_method(word("__invoke")));
+            callable_object.add_intersection_type(atomic.clone());
+            object_types.push(callable_object);
         } else if let TAtomic::Derived(TDerived::Intersection(intersection)) = atomic {
             let new_base =
                 intersect_object(context, assertion, intersection.get_base_type(), None, false, None, is_equality);
@@ -2696,8 +2703,35 @@ where
             TAtomic::Mixed(mixed) => {
                 acceptable_types.extend(mixed.subtract(&get_null(), context.codebase).types.iter().cloned());
             }
-            TAtomic::Object(TObject::Named(_) | TObject::Any) => {
+            TAtomic::Object(TObject::Any) => {
+                acceptable_types.push(TAtomic::Object(TObject::Named(TNamedObject::new(word("ArrayAccess")))));
+            }
+            TAtomic::Object(TObject::Named(_)) => {
                 acceptable_types.push(atomic);
+            }
+            TAtomic::Iterable(iterable) => {
+                let key_param = iterable.get_key_type().clone();
+                let value_param = iterable.get_value_type().clone();
+                if union_comparator::can_expression_types_be_identical(
+                    context.codebase,
+                    &key_name.to_general_union(),
+                    &key_param,
+                    false,
+                    false,
+                ) {
+                    let nonnull = subtract_null(context, assertion, &value_param, None, negated, None);
+                    acceptable_types.push(TAtomic::Array(TArray::Keyed(TKeyedArray {
+                        known_items: Some(Arc::new(KnownItems::from_iter([(key_name, (false, nonnull))]))),
+                        parameters: Some((Arc::new(key_param.clone()), Arc::new(value_param.clone()))),
+                        non_empty: true,
+                        known_non_list: false,
+                        callable: None,
+                    })));
+                }
+
+                acceptable_types.push(TAtomic::Object(TObject::Named(
+                    TNamedObject::new(word("Traversable")).with_type_parameters(Some(vec![key_param, value_param])),
+                )));
             }
             TAtomic::Scalar(TScalar::String(s)) => {
                 if let ArrayKey::Integer(offset) = key_name {
@@ -2992,4 +3026,45 @@ where
     }
 
     new_var_type
+}
+
+fn callables_as_callable_strings(union: &TUnion) -> TUnion {
+    if !union.types.iter().any(|atomic| {
+        matches!(atomic, TAtomic::Callable(_))
+            || matches!(atomic, TAtomic::GenericParameter(parameter) if parameter.constraint.types.iter().any(|bound| matches!(bound, TAtomic::Callable(_))))
+    }) {
+        return union.clone();
+    }
+
+    TUnion::from_vec(
+        union
+            .types
+            .iter()
+            .flat_map(|atomic| match atomic {
+                TAtomic::Callable(TCallable::Signature(signature)) if signature.is_closure() => vec![],
+                TAtomic::Callable(_) => {
+                    let mut intersection = TDerivedIntersection::new(get_callable_string());
+                    intersection.add_intersection_type(atomic.clone());
+                    vec![TAtomic::Derived(TDerived::Intersection(intersection))]
+                }
+                TAtomic::GenericParameter(parameter) => {
+                    let constraint = TUnion::from_vec(
+                        parameter
+                            .constraint
+                            .types
+                            .iter()
+                            .flat_map(|bound| match bound {
+                                TAtomic::Callable(TCallable::Signature(signature)) if signature.is_closure() => vec![],
+                                TAtomic::Callable(_) => get_callable_string().types.into_owned(),
+                                other => vec![other.clone()],
+                            })
+                            .collect(),
+                    );
+
+                    vec![TAtomic::GenericParameter(parameter.with_constraint(constraint))]
+                }
+                other => vec![other.clone()],
+            })
+            .collect(),
+    )
 }

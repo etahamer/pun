@@ -37,6 +37,7 @@ use crate::context::non_nullability::may_be_null;
 use crate::error::AnalysisError;
 use crate::reconciler::reconcile_keyed_types;
 use crate::reconciler::simple_negated_assertion_reconciler::offset_is_required;
+use crate::utils::docblock::docblock_variant;
 use crate::utils::expression::get_block_expression_id;
 use crate::utils::expression::get_literal_array_key;
 use crate::utils::expression::get_root_expression_id;
@@ -308,7 +309,7 @@ where
         rhs_scope = block_context.variable_scope();
         native_right_scope = block_context.native_locals.clone();
     } else if left_is_set {
-        context.collector.propose_with_code(
+        let (code, issue) = docblock_variant(
             IssueCode::RedundantNullCoalesce,
             Issue::help(
                 "Redundant null coalesce: left-hand side can never be `null` or undefined."
@@ -324,12 +325,13 @@ where
                 "The null coalesce operator `??` only evaluates the right-hand side if the left-hand side is `null` or not set.",
             )
             .with_help("Consider removing the `??` operator and the right-hand side expression."),
-            |edits| {
-                edits.push(TextEdit::delete(
-                    binary.operator.span().join(binary.rhs.span())
-                ).with_safety(Safety::PotentiallyUnsafe));
-            },
+            lhs_type.from_docblock(),
         );
+        context.collector.propose_with_code(code, issue, |edits| {
+            edits.push(
+                TextEdit::delete(binary.operator.span().join(binary.rhs.span())).with_safety(Safety::PotentiallyUnsafe),
+            );
+        });
 
         result_type = non_null_lhs_type;
 

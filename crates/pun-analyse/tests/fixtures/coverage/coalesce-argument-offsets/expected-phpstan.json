@@ -1,0 +1,61 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "offsets.php",
+   "line": 42,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{k: string, n?: array<string, mixed>}",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 45,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{k: string, n?: array<string, mixed>}",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 48,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 51,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{k: string}",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 53,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{}|array{k: int|string}",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 55,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{k: int|string}",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 58,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: string",
+   "tip": null
+  },
+  {
+   "file": "offsets.php",
+   "line": 61,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{k?: string, n?: array<string, mixed>}",
+   "tip": null
+  }
+ ]
+}

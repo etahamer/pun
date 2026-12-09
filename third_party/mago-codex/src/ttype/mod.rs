@@ -1005,7 +1005,11 @@ pub fn combine_union_types_rc(
     options: combiner::CombinerOptions,
 ) -> Rc<TUnion> {
     if type_1 == type_2 {
-        return Rc::clone(type_1);
+        return if type_2.from_docblock() && !type_1.from_docblock() {
+            Rc::new((**type_1).clone().with_from_docblock(true))
+        } else {
+            Rc::clone(type_1)
+        };
     }
 
     Rc::new(combine_unequal_union_types_inner(type_1, type_2, codebase, options, false))
@@ -1021,6 +1025,10 @@ pub fn combine_owned_union_types_rc(
     options: combiner::CombinerOptions,
 ) -> Rc<TUnion> {
     if type_1 == *type_2 {
+        if type_2.from_docblock() && !type_1.from_docblock() {
+            return Rc::new(Rc::unwrap_or_clone(type_1).with_from_docblock(true));
+        }
+
         return type_1;
     }
 
@@ -1062,7 +1070,7 @@ fn combine_union_types_inner(
     preserve_array_shapes: bool,
 ) -> TUnion {
     if type_1 == type_2 {
-        return type_1.clone();
+        return type_1.clone().with_from_docblock(type_2.from_docblock());
     }
 
     combine_unequal_union_types_inner(type_1, type_2, codebase, options, preserve_array_shapes)
@@ -1113,7 +1121,14 @@ fn combine_unequal_union_types_cow(
 
         all_atomic_types.extend(type_2.types.iter().cloned());
 
-        let types = if preserve_array_shapes {
+        let types = if all_atomic_types
+            .iter()
+            .all(|atomic| matches!(atomic, TAtomic::Object(TObject::Enum(r#enum)) if r#enum.case.is_some()))
+        {
+            all_atomic_types.sort();
+            all_atomic_types.dedup();
+            all_atomic_types
+        } else if preserve_array_shapes {
             combiner::combine_preserving_array_shapes(all_atomic_types, codebase, options)
         } else {
             combiner::combine(all_atomic_types, codebase, options)
@@ -1156,6 +1171,10 @@ fn combine_unequal_union_types_cow(
         combined_type.flags.insert(benevolent_flags);
     }
 
+    if flags_1.contains(UnionFlags::FROM_DOCBLOCK) || type_2.from_docblock() {
+        combined_type.set_from_docblock(true);
+    }
+
     combined_type
 }
 
@@ -1189,7 +1208,7 @@ fn add_union_type_inner(
     preserve_array_shapes: bool,
 ) -> TUnion {
     if &base_type == other_type {
-        return base_type;
+        return base_type.with_from_docblock(other_type.from_docblock());
     }
 
     add_unequal_union_type_inner(base_type, other_type, codebase, options, preserve_array_shapes)
@@ -1237,6 +1256,9 @@ fn add_unequal_union_type_inner(
     }
     if other_type.ignore_nullable_issues() {
         base_type.set_ignore_nullable_issues(true);
+    }
+    if other_type.from_docblock() {
+        base_type.set_from_docblock(true);
     }
 
     base_type
@@ -2556,6 +2578,22 @@ mod tests {
                 assert!(Rc::ptr_eq(&actual, &first));
             }
         }
+    }
+
+    #[test]
+    fn combining_enum_cases_matches_the_combiner() {
+        let codebase = CodebaseMetadata::new();
+        let case = |name: &str| TAtomic::Object(TObject::new_enum_case(word("E"), word(name)));
+        let first = TUnion::from_vec(vec![case("C"), case("A"), case("D")]);
+        let second = TUnion::from_vec(vec![case("B"), case("C")]);
+        let expected = TUnion::from_vec(super::combiner::combine(
+            first.types.iter().chain(second.types.iter()).cloned().collect(),
+            &codebase,
+            CombinerOptions::default(),
+        ));
+
+        assert_exact(&combine_union_types(&first, &second, &codebase, CombinerOptions::default()), &expected);
+        assert_exact(&combine_union_types(&second, &first, &codebase, CombinerOptions::default()), &expected);
     }
 
     #[test]

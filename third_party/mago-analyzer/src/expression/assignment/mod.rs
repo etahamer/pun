@@ -1031,6 +1031,8 @@ pub fn analyze_assignment_to_variable<'ctx, 'arena, A>(
             context.template_arguments.borrow_mut().collect_send(context.codebase, &variable_type, &assigned_type);
         }
 
+        let mut variable_type = variable_type;
+        variable_type.set_from_docblock(true);
         assigned_type = Rc::new(variable_type);
         from_docblock = true;
     }
@@ -2032,6 +2034,20 @@ fn ternary_assignment_conditions<'ctx, 'arena, A>(
             if let Some(non_empty) = non_empty {
                 return Some(TUnion::from_atomic(TAtomic::Array(non_empty)));
             }
+        }
+        // TypeCombinator::remove() of `''` from a string that may be empty: `non-empty-string` (`$n = is_array($s) ?
+        // $s['name'] : ''` then `$n !== ''` proves `$s` an array)
+        if let [TAtomic::Scalar(TScalar::String(string))] = arm.types.as_ref()
+            && string.get_known_literal_value().is_none()
+            && !string.is_non_empty
+            && !other.types.is_empty()
+            && other.types.iter().all(|atomic| {
+                matches!(atomic, TAtomic::Scalar(TScalar::String(other)) if other.get_known_literal_value() == Some(b""))
+            })
+        {
+            let mut non_empty = *string;
+            non_empty.is_non_empty = true;
+            return Some(TUnion::from_atomic(TAtomic::Scalar(TScalar::String(non_empty))));
         }
         let mut left = arm.types.iter().filter(|atomic| {
             !union_comparator::is_contained_by(

@@ -485,6 +485,23 @@ where
             });
         } else {
             match array {
+                TArray::List(_) if let Some(key_type) = key_type.filter(|key_type| breaks_list(key_type)) => {
+                    *array = TArray::Keyed(TKeyedArray {
+                        parameters: Some((
+                            Arc::new(add_union_type(
+                                array_key_type,
+                                key_type,
+                                context.codebase,
+                                context.settings.combiner_options(),
+                            )),
+                            Arc::new(combined_value_type),
+                        )),
+                        known_items: None,
+                        non_empty: true,
+                        known_non_list: true,
+                        callable: array.callable().cloned().map(Arc::new),
+                    });
+                }
                 TArray::List(list) => {
                     list.element_type = Arc::new(combined_value_type);
 
@@ -639,6 +656,14 @@ where
     atomic_type
 }
 
+fn breaks_list(key_type: &TUnion) -> bool {
+    key_type.types.iter().all(|key| match key {
+        TAtomic::Scalar(TScalar::String(_) | TScalar::ClassLikeString(_)) => true,
+        TAtomic::Scalar(TScalar::Integer(integer)) => integer.get_bounds().1.is_some_and(|max| max < 0),
+        _ => false,
+    })
+}
+
 fn update_array_assignment_child_type<'ctx, A>(
     context: &mut Context<'ctx, '_, A>,
     block_context: &BlockContext<'ctx>,
@@ -657,11 +682,7 @@ where
     if let Some(key_type) = key_type {
         let key_type = normalize_key_type(key_type);
 
-        let breaks_list = key_type.types.iter().all(|key| match key {
-            TAtomic::Scalar(TScalar::String(_) | TScalar::ClassLikeString(_)) => true,
-            TAtomic::Scalar(TScalar::Integer(integer)) => integer.get_bounds().1.is_some_and(|max| max < 0),
-            _ => false,
-        });
+        let breaks_list = breaks_list(&key_type);
 
         for original_type in root_type.types.as_ref() {
             match original_type {
@@ -782,6 +803,24 @@ where
                             let mut extended = TList::from_known_elements(elements);
                             extended.callable = list.callable.clone();
                             collection_types.push(TAtomic::Array(TArray::List(extended)));
+                            extended_shapes.push(original_type.clone());
+                        } else if !all_known_elements_set {
+                            let element_type = list
+                                .known_elements
+                                .iter()
+                                .flat_map(|elements| elements.values().map(|(_, element)| element))
+                                .chain((!list.element_type.is_never()).then_some(list.element_type.as_ref()))
+                                .fold(value_type.clone(), |combined, element| {
+                                    add_union_type(combined, element, context.codebase, CombinerOptions::default())
+                                });
+
+                            collection_types.push(TAtomic::Array(TArray::List(TList {
+                                callable: list.callable.clone(),
+                                element_type: Arc::new(element_type),
+                                known_elements: None,
+                                known_count: None,
+                                non_empty: true,
+                            })));
                             extended_shapes.push(original_type.clone());
                         } else {
                             collection_types.push(TAtomic::Array(TArray::List(TList {
@@ -1152,6 +1191,16 @@ fn writes_every_key(
 fn get_index_literal_types(expression_index_type: &TUnion) -> Vec<TAtomic> {
     let mut valid_offset_types = vec![];
     for single_atomic in expression_index_type.types.as_ref() {
+        if let TAtomic::GenericParameter(parameter) = single_atomic {
+            let bound_literals = get_index_literal_types(&parameter.constraint);
+            if bound_literals.is_empty() {
+                return vec![];
+            }
+
+            valid_offset_types.extend(bound_literals);
+            continue;
+        }
+
         if !single_atomic.is_literal_int() && !single_atomic.is_known_literal_string() {
             return vec![];
         }
