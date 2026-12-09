@@ -339,6 +339,12 @@ pub struct ClassMap {
     ambiguous_index: HashMap<String, usize>,
     pub violations: Vec<(String, String)>,
     scanned: HashSet<PathBuf>,
+    /// The job `scan_all` is at, and the job each entry of `ambiguous` and `violations` came from.
+    job: usize,
+    pub ambiguous_jobs: Vec<usize>,
+    pub violation_jobs: Vec<usize>,
+    /// The resolved path of every file the jobs listed.
+    pub listed: Vec<PathBuf>,
 }
 
 impl ClassMap {
@@ -354,6 +360,7 @@ impl ClassMap {
                 } else {
                     (self.ambiguous_index).insert(class.to_string(), self.ambiguous.len());
                     (self.ambiguous).push((class.to_string(), vec![path.to_string()]));
+                    self.ambiguous_jobs.push(self.job);
                 }
             }
             Some(_) => {}
@@ -378,14 +385,9 @@ impl ClassMap {
     }
 
     pub fn ambiguous_reported(&self) -> Vec<(&str, Vec<&str>)> {
-        static DUPLICATES: LazyLock<Regex> =
-            LazyLock::new(|| re(r"(?i)(?:^|/)(test|fixture|example|stub)s?/"));
         (self.ambiguous.iter())
             .filter_map(|(class, paths)| {
-                let kept: Vec<&str> = (paths.iter())
-                    .filter(|p| !DUPLICATES.is_match(p.as_bytes()).unwrap_or(false))
-                    .map(String::as_str)
-                    .collect();
+                let kept = reported(paths);
                 (!kept.is_empty()).then_some((class.as_str(), kept))
             })
             .collect()
@@ -420,8 +422,11 @@ impl ClassMap {
                 None => parsed[unique[real]].clone().map_err(Error::msg),
             }
         };
-        for (job, listing) in jobs.iter().zip(&listed) {
+        for (i, (job, listing)) in jobs.iter().zip(&listed).enumerate() {
+            self.job = i;
             let listing = listing.as_ref().map_err(Error::msg)?;
+            self.listed
+                .extend(listing.files.iter().map(|f| f.1.clone()));
             if let (Some(file), None, true) = (&job.cache, &listing.cached, listing.cacheable) {
                 save(job, listing, file, &found)?;
             }
@@ -492,10 +497,21 @@ impl ClassMap {
                     short(base)
                 );
                 self.violations.push((path.to_string(), warning));
+                self.violation_jobs.push(self.job);
             }
         }
         valid
     }
+}
+
+/// The paths of an ambiguous class Composer warns about: not the ones in tests, fixtures, examples or stubs.
+pub fn reported(paths: &[String]) -> Vec<&str> {
+    static DUPLICATES: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)(?:^|/)(test|fixture|example|stub)s?/"));
+    (paths.iter())
+        .filter(|p| !DUPLICATES.is_match(p.as_bytes()).unwrap_or(false))
+        .map(String::as_str)
+        .collect()
 }
 
 #[derive(Debug, Clone)]

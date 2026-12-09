@@ -920,6 +920,111 @@ fn packages_come_from_the_store_and_their_classes_from_the_class_cache() {
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// The classes of the packages from the store are kept merged for the next dump: an edit to the root's classes
+/// gives the class map, static file and warnings a dump without Pun's cache gives (the root class added, removed, or
+/// clashing with a package's), without the kept classes being written again; an install that changes a package
+/// writes them again.
+#[test]
+fn kept_package_classes_follow_root_and_package_changes() {
+    use std::io::Write;
+    let tmp = std::env::temp_dir().join(format!("pun-install-merged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&Path::new(FIXTURES).join("project"), &tmp);
+    let base =
+        Lock::from_composer_lock(&std::fs::read_to_string(tmp.join("composer.lock")).unwrap())
+            .unwrap();
+    let with = |version: &str, class: &str| {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        w.start_file("top/src/K.php", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writeln!(w, "<?php class {class} {{}}").unwrap();
+        let zip = w.finish().unwrap().into_inner();
+        let url = format!("https://repo.acme.test/kept-{version}.zip");
+        let archive = (tmp.join("cache/files/acme/kept"))
+            .join(format!("{}.zip", pun_packages::php::sha1(url.as_bytes())));
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::write(&archive, &zip).unwrap();
+        let mut lock = base.clone();
+        lock.packages.push(LockedPackage(
+            serde_json::json!({"name": "acme/kept", "version": version, "dist": {"type": "zip", "url": url, "shasum": pun_packages::php::sha1(&zip)}, "autoload": {"classmap": ["src/"]}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ));
+        lock
+    };
+    let o = Options {
+        cache: Some(tmp.join("pun-cache")),
+        ..Options::default()
+    };
+    let plain = Options {
+        cache: None,
+        ..o.clone()
+    };
+    let merged = tmp.join("pun-cache/classes/merged-v1");
+    let blob = || {
+        let files: Vec<_> = (std::fs::read_dir(&merged).unwrap())
+            .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(files.len(), 1);
+        files.into_iter().next().unwrap()
+    };
+    // The dump with the kept classes, then without Pun's cache: the same files and warnings.
+    let dump = |root: Option<(&str, &str)>| -> (String, Vec<String>) {
+        if let Some((path, code)) = root {
+            std::fs::create_dir_all(tmp.join(path).parent().unwrap()).unwrap();
+            std::fs::write(tmp.join(path), code).unwrap();
+        }
+        let manifest: Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(tmp.join("composer.json")).unwrap())
+                .unwrap();
+        let files = || {
+            ["autoload_classmap.php", "autoload_static.php"]
+                .map(|f| std::fs::read_to_string(tmp.join("vendor/composer").join(f)).unwrap())
+                .join("")
+        };
+        let kept = dump_autoload(&tmp, &manifest, None, &o, None, &mut |_, _| Ok(())).unwrap();
+        let with_kept = files();
+        let fresh = dump_autoload(&tmp, &manifest, None, &plain, None, &mut |_, _| Ok(())).unwrap();
+        assert_eq!(with_kept, files());
+        assert_eq!(kept.warnings, fresh.warnings);
+        (with_kept, kept.warnings)
+    };
+
+    run(&tmp, &with("1.0.0", "Kept"), &o);
+    let first = blob();
+    let (files, _) = dump(Some((
+        "src/Added.php",
+        "<?php namespace App; class Added {}\n",
+    )));
+    assert!(
+        files.contains("'App\\\\Added' => $baseDir . '/src/Added.php'"),
+        "{files}"
+    );
+    assert!(files.contains("'Kept' => $vendorDir . '/acme/kept/src/K.php'"));
+    std::fs::remove_file(tmp.join("src/Added.php")).unwrap();
+    let (files, _) = dump(None);
+    assert!(!files.contains("App\\\\Added") && files.contains("'Kept' =>"));
+    // A root class that a package declares too: Composer's warning, the root's classmap path first.
+    let (files, warnings) = dump(Some(("tests/Kept.php", "<?php class Kept {}\n")));
+    assert!(files.contains("'Kept' => $baseDir . '/tests/Kept.php'"));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("Ambiguous class resolution, \"Kept\" was found in both"));
+    std::fs::remove_file(tmp.join("tests/Kept.php")).unwrap();
+    assert_eq!(blob(), first);
+
+    // A new version of the package: its classes are found again and kept anew.
+    run(&tmp, &with("2.0.0", "Renamed"), &o);
+    assert_ne!(blob(), first);
+    let (files, _) = dump(Some((
+        "src/Added.php",
+        "<?php namespace App; class Added {}\n",
+    )));
+    assert!(files.contains("'Renamed' => $vendorDir . '/acme/kept/src/K.php'"));
+    assert!(!files.contains("'Kept'") && files.contains("App\\\\Added"));
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
 /// A package the update replaces or drops is gone from `vendor/`, and fully deleted, by the time anything could look:
 /// a `pre-autoload-dump` script, or else `post-autoload-dump`; and a directory that can't be deleted still fails the
 /// install, as it does when it is deleted in place.
