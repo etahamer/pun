@@ -133,7 +133,7 @@ struct Project<'a> {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "long; to be split (code audit: functions over 100 lines)"
+    reason = "the install's steps in order, with the deletion it overlaps with the dump"
 )]
 pub fn install(
     base: &Path,
@@ -212,14 +212,21 @@ pub fn install(
         preview(fetcher, &packages, &before, &todo, o, &mut report)?;
         return Ok(report);
     }
-    remove_stale(&before, &packages, &todo, &project.dirs, &mut report)?;
+    let store = (o.cache.as_deref()).map(|c| Store::new(c, o.link));
+    remove_stale(
+        &before,
+        &packages,
+        &todo,
+        &project.dirs,
+        store.as_ref(),
+        &mut report,
+    )?;
     for p in todo.iter().map(|&i| &packages[i]) {
         if let Some(path) = &p.path {
             confined(&project.dirs.vendor, Path::new(path))
                 .with_context(|| format!("installing {}", p.name()))?;
         }
     }
-    let store = (o.cache.as_deref()).map(|c| Store::new(c, o.link));
     download(
         fetcher,
         store.as_ref(),
@@ -229,6 +236,16 @@ pub fn install(
         env,
         &mut report,
     )?;
+    // The directories of the packages replaced or removed are deleted while the autoloader is written, and before
+    // anything that could see the deletion going on runs: a script, or a plugin in the host.
+    let mut sweep = store.as_ref().map(Store::sweep);
+    let mut finish = || -> Result<()> {
+        if let Some(sweep) = &mut sweep {
+            sweep.finish().context("removing the replaced packages")?;
+        }
+        Ok(())
+    };
+    let quiet_pre_dump = unheard(manifest, &packages, "pre-autoload-dump");
     write_repository(&project, &packages, !o.no_dev, env)?;
     link_bins(&packages, &project.dirs, &mut report)?;
     let repository: Vec<String> = (repository_order(&packages, &before, &todo).into_iter())
@@ -243,16 +260,23 @@ pub fn install(
                 Some(&packages[i])
             })
             .collect();
+        let mut events = |event: &str| {
+            if !(quiet_pre_dump && event == "pre-autoload-dump") {
+                finish()?;
+            }
+            events(event)
+        };
         written = dump_autoloader(
             &project,
             Some(&lock.content_hash),
             &packages,
             &repository,
             o,
-            events,
+            &mut events,
             &mut report,
         )?;
     }
+    finish()?;
     if let (Some(file), Some(inputs)) = (record, inputs) {
         report.fingerprint = Some(Pending {
             file,
@@ -636,12 +660,24 @@ fn confined(vendor: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether `event` reaches nothing that runs outside Pun: no script of the root, and no plugin the host runs.
+fn unheard(manifest: &Map<String, Value>, packages: &[Installed], event: &str) -> bool {
+    let empty = Map::new();
+    let config = (manifest.get("config").and_then(Value::as_object)).unwrap_or(&empty);
+    manifest.get("scripts").and_then(|s| s.get(event)).is_none()
+        && !(packages.iter()).any(|p| {
+            let kind = p.package.get("type").and_then(Value::as_str);
+            plugin_host::hosted(&p.name(), kind, config)
+        })
+}
+
 /// Removes the binaries of the packages that change or go, and the directories of the ones that go.
 fn remove_stale(
     before: &IndexMap<String, LockedPackage>,
     packages: &[Installed],
     todo: &[usize],
     dirs: &Dirs,
+    store: Option<&Store>,
     report: &mut Report,
 ) -> Result<()> {
     let locked: Vec<String> = packages.iter().map(Installed::name).collect();
@@ -658,7 +694,10 @@ fn remove_stale(
                 let dir = normalize(&format!("{}/composer/{dir}", dirs.vendor));
                 if dir.starts_with(&format!("{}/", dirs.vendor)) {
                     confined(&dirs.vendor, Path::new(&dir))?;
-                    remove(Path::new(&dir))?;
+                    match store {
+                        Some(store) => store.discard(Path::new(&dir))?,
+                        None => remove(Path::new(&dir))?,
+                    }
                 }
             }
             report.removed.push(name.clone());
@@ -683,18 +722,36 @@ fn download(
         .build()
         .map_err(Error::msg)?;
     let mirror = crate::php::truthy(env("COMPOSER_MIRROR_PATH_REPOS").as_deref());
-    let results: Vec<Result<bool>> = pool.install(|| {
-        (todo.par_iter())
-            .map(|&i| {
+    // The longest jobs start first, so the last one to finish starts early: archives to download, then the
+    // largest of those to extract from Composer's cache, then the packages the store holds. The results stay in
+    // the lock's order.
+    let mut order: Vec<(usize, usize)> = todo.iter().copied().enumerate().collect();
+    order.sort_by_cached_key(|&(_, i)| {
+        let p = &packages[i].package;
+        let stored = (store.zip(Store::key(p))).is_some_and(|(s, key)| s.has(&key));
+        std::cmp::Reverse(if stored {
+            0
+        } else {
+            fetcher
+                .cached_archive_size(p)
+                .map_or(u64::MAX, |size| size + 1)
+        })
+    });
+    let mut results: Vec<(usize, Result<bool>)> = pool.install(|| {
+        (order.into_iter().par_bridge())
+            .map(|(at, i)| {
                 let p = &packages[i];
                 let Some(path) = &p.path else {
-                    return Ok(false);
+                    return (at, Ok(false));
                 };
-                place(fetcher, store, &p.package, base, Path::new(path), mirror)
-                    .with_context(|| format!("installing {}", p.name()))
+                let placed = place(fetcher, store, &p.package, base, Path::new(path), mirror)
+                    .with_context(|| format!("installing {}", p.name()));
+                (at, placed)
             })
             .collect()
     });
+    results.sort_by_key(|r| r.0);
+    let results = results.into_iter().map(|r| r.1);
     let mut errors = vec![];
     for r in results {
         match r {

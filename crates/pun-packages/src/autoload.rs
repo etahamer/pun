@@ -1,12 +1,14 @@
-use crate::classmap::{ClassMap, Job, Rule};
+use crate::classmap::{ClassMap, Job, Rule, restore};
 use crate::constraint::{Bound, lower_bound};
 use crate::error::{Error, Result};
 use crate::installed::Installed;
+use crate::kept::{Reader, Writer};
 use crate::paths::{normalize, shortest, shortest_code};
 use crate::php::{Key, Php, export_str, md5, strtr, var_export};
 use crate::version::IgnorePlatform;
 use pcre2::bytes::Regex;
 use pun_tokens::php_compat::{preg_quote, strnatcasecmp};
+use rayon::prelude::*;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -154,6 +156,8 @@ struct StaticMaps<'a> {
     /// Each PSR path's absolute form.
     evaluated: &'a HashMap<String, String>,
     classes: &'a [(String, String)],
+    /// The class map's lines, when each class has one (`Render::lines`); `classes` is used otherwise.
+    class_lines: Option<&'a [String]>,
     files: &'a [FileEntry],
 }
 
@@ -558,7 +562,6 @@ pub fn dump(
     });
     let cached =
         |dir: &str, exclude: Option<&Regex>| cache.as_ref().and_then(|c| c.file(dir, exclude));
-    let mut map = ClassMap::default();
     let cwd = base.to_string();
     let mut jobs = vec![];
     for given in &classmap {
@@ -611,14 +614,39 @@ pub fn dump(
             }
         }
     }
-    map.scan_all(&jobs, &cwd)?;
-    map.set(
+    let render = Render {
+        base,
+        vendor,
+        pairs: static_pairs(&target, vendor, base),
+    };
+    let blob = o.class_cache.as_deref().map(|dir| Blob {
+        // Beside the class cache (`classes/v1`), not in it.
+        file: (dir.parent().unwrap_or(dir).join("merged-v1")).join(format!(
+            "{}.bin",
+            crate::php::sha1(format!("{base}\0{vendor}").as_bytes())
+        )),
+        build: format!("{scanner}\n{base}\n{vendor}\n{target}\n"),
+    });
+    let mut found = scan_classes(&jobs, &cwd, &render, blob.as_ref(), vendor)?;
+    found.set(
         "Composer\\InstalledVersions",
         &format!("{vendor}/composer/InstalledVersions.php"),
     );
-    dumped.ambiguous = map.ambiguous.len() + map.ambiguous_folders();
-    for (class, paths) in map.ambiguous_reported() {
-        let first = map.path_of(class).unwrap_or_default();
+    dumped.ambiguous = found.ambiguous.len()
+        + crate::classmap::ambiguous_folders(
+            (found.entries.iter().map(|e| e.path.as_str())).chain(
+                found
+                    .ambiguous
+                    .iter()
+                    .flat_map(|(_, _, p)| p.iter().map(String::as_str)),
+            ),
+        );
+    for (_, class, paths) in &found.ambiguous {
+        let paths = crate::classmap::reported(paths);
+        if paths.is_empty() {
+            continue;
+        }
+        let first = found.path_of(class).unwrap_or_default();
         let others = paths.join("\", \"");
         dumped.warnings.push(if paths.len() > 1 {
             format!("Ambiguous class resolution, \"{class}\" was found {}x: in \"{first}\" and \"{others}\", the first will be used.", paths.len() + 1)
@@ -626,22 +654,32 @@ pub fn dump(
             format!("Ambiguous class resolution, \"{class}\" was found in both \"{first}\" and \"{others}\", the first will be used.")
         });
     }
-    let violations: Vec<String> = (map.violations.iter())
-        .filter(|(path, _)| !(path == vendor || path.starts_with(&format!("{vendor}/"))))
-        .map(|v| v.1.clone())
+    let violations: Vec<String> = (found.violations.iter())
+        .filter(|(_, path, _)| !(path == vendor || path.starts_with(&format!("{vendor}/"))))
+        .map(|v| v.2.clone())
         .collect();
     dumped.warnings.extend(violations);
-    let classes = map.sorted();
-    dumped.classes = classes.len();
+    dumped.classes = found.entries.len();
     let mut classmap_text = header("autoload_classmap.php");
     classmap_text.push_str("return array(\n");
-    let mut class_values = vec![];
-    for (class, path) in &classes {
-        let (code, value) = path_code(base, vendor, path)?;
-        writeln!(classmap_text, "    {} => {code},", export_str(class)).unwrap();
-        class_values.push((class.clone(), value));
+    render.all(&mut found.entries)?;
+    let mut static_lines = Some(vec![]);
+    for entry in &mut found.entries {
+        let lines = entry.lines.take().expect("every entry is rendered");
+        classmap_text.push_str(&lines.classmap);
+        match (&mut static_lines, lines.static_line) {
+            (Some(all), Some(line)) => all.push(line),
+            _ => static_lines = None,
+        }
     }
     classmap_text.push_str(");\n");
+    // A path the static file can't write on one line: its class map is written whole, as before.
+    let class_values = match &static_lines {
+        Some(_) => vec![],
+        None => (found.entries.iter())
+            .map(|e| Ok((e.class.clone(), path_code(base, vendor, &e.path)?.1)))
+            .collect::<Result<_>>()?,
+    };
 
     let mut files: Vec<FileEntry> = vec![];
     for p in &sorted {
@@ -695,6 +733,7 @@ pub fn dump(
         psr4: &psr4,
         evaluated: &evaluated,
         classes: &class_values,
+        class_lines: static_lines.as_deref(),
         files: &files,
     };
     let static_text = static_file(&o.suffix, &target, vendor, base, &maps);
@@ -765,6 +804,319 @@ pub fn dump(
         Some(include_str!("../assets/LICENSE").into()),
     );
     Ok(dumped)
+}
+
+/// What a class writes: its line in `autoload_classmap.php` (with the newline), and in `autoload_static.php`'s class
+/// map (`None` when its path takes more than a line there).
+struct Lines {
+    classmap: String,
+    static_line: Option<String>,
+}
+
+struct Render<'a> {
+    base: &'a str,
+    vendor: &'a str,
+    pairs: Vec<(String, String)>,
+}
+
+impl Render<'_> {
+    /// Renders the entries not rendered yet, in parallel; the first error in their order is the error.
+    fn all(&self, entries: &mut [Entry]) -> Result<()> {
+        let rendered: Vec<Result<()>> = (entries.par_iter_mut())
+            .filter(|e| e.lines.is_none())
+            .map(|e| {
+                e.lines = Some(self.lines(&e.class, &e.path)?);
+                Ok(())
+            })
+            .collect();
+        rendered.into_iter().collect()
+    }
+
+    fn lines(&self, class: &str, path: &str) -> Result<Lines> {
+        let (code, value) = path_code(self.base, self.vendor, path)?;
+        let pairs: Vec<(&str, &str)> = (self.pairs.iter())
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        // The array of this class alone, as `static_file` writes the whole one: `array (`, its line, `)`.
+        let text = strtr(
+            &var_export(&Php::Array(vec![(Key::of(class), Php::Str(value))])),
+            &pairs,
+        );
+        let lines: Vec<&str> = text.split('\n').collect();
+        Ok(Lines {
+            classmap: format!("    {} => {code},\n", export_str(class)),
+            static_line: (lines.len() == 3).then(|| indent(lines[1])),
+        })
+    }
+}
+
+/// A class in the class map.
+struct Entry {
+    class: String,
+    path: String,
+    /// What it writes, when that is known already.
+    lines: Option<Lines>,
+}
+
+/// The classes a run of jobs finds, by `ClassMap`'s rules: each class at the first path it was found at, sorted as
+/// Composer sorts them; the classes found again at other paths, and the files whose classes break their PSR rule,
+/// each with the job that found it first.
+#[derive(Default)]
+struct Found {
+    entries: Vec<Entry>,
+    ambiguous: Vec<(usize, String, Vec<String>)>,
+    violations: Vec<(usize, String, String)>,
+}
+
+impl Found {
+    /// Runs `jobs`; with the resolved path of every file they listed.
+    fn scan(jobs: &[Job], cwd: &str) -> Result<(Found, Vec<std::path::PathBuf>)> {
+        let mut map = ClassMap::default();
+        map.scan_all(jobs, cwd)?;
+        let mut entries: Vec<Entry> = (std::mem::take(&mut map.map).into_iter())
+            .map(|(class, path)| Entry {
+                class,
+                path,
+                lines: None,
+            })
+            .collect();
+        entries.sort_by(|a, b| restore(&a.class).cmp(&restore(&b.class)));
+        let ambiguous = (map.ambiguous_jobs.iter().copied())
+            .zip(std::mem::take(&mut map.ambiguous))
+            .map(|(job, (class, paths))| (job, class, paths))
+            .collect();
+        let violations = (map.violation_jobs.iter().copied())
+            .zip(std::mem::take(&mut map.violations))
+            .map(|(job, (path, warning))| (job, path, warning))
+            .collect();
+        let found = Found {
+            entries,
+            ambiguous,
+            violations,
+        };
+        Ok((found, map.listed))
+    }
+
+    /// Where `class` is in `entries`, or where it would go.
+    fn find(&self, class: &str) -> std::result::Result<usize, usize> {
+        let key = restore(class);
+        let start = self.entries.partition_point(|e| restore(&e.class) < key);
+        let end = start + self.entries[start..].partition_point(|e| restore(&e.class) <= key);
+        (start..end)
+            .find(|&i| self.entries[i].class == class)
+            .ok_or(end)
+    }
+
+    fn path_of(&self, class: &str) -> Option<&str> {
+        let i = self.find(class).ok()?;
+        Some(&self.entries[i].path)
+    }
+
+    /// `ClassMap::set`.
+    fn set(&mut self, class: &str, path: &str) {
+        match self.find(class) {
+            Ok(i) => {
+                self.entries[i].path = path.to_string();
+                self.entries[i].lines = None;
+            }
+            Err(at) => self.entries.insert(
+                at,
+                Entry {
+                    class: class.to_string(),
+                    path: path.to_string(),
+                    lines: None,
+                },
+            ),
+        }
+    }
+
+    /// The classes of all the jobs from those of two runs over parts of them (`one` over the jobs at `one_jobs`,
+    /// `two` over those at `two_jobs`) that saw no file in common: as one run finds them when no class is in both.
+    fn merge(one: Found, one_jobs: &[usize], two: Found, two_jobs: &[usize]) -> Option<Found> {
+        let mut entries = Vec::with_capacity(one.entries.len() + two.entries.len());
+        let mut left = one.entries.into_iter().peekable();
+        let mut right = two.entries.into_iter().peekable();
+        loop {
+            let next = match (left.peek(), right.peek()) {
+                (Some(l), Some(r)) => match restore(&l.class).cmp(&restore(&r.class)) {
+                    std::cmp::Ordering::Less => left.next(),
+                    std::cmp::Ordering::Greater => right.next(),
+                    std::cmp::Ordering::Equal => return None,
+                },
+                (Some(_), None) => left.next(),
+                (None, Some(_)) => right.next(),
+                (None, None) => break,
+            };
+            entries.extend(next);
+        }
+        Some(Found {
+            entries,
+            ambiguous: by_job(one.ambiguous, one_jobs, two.ambiguous, two_jobs),
+            violations: by_job(one.violations, one_jobs, two.violations, two_jobs),
+        })
+    }
+}
+
+/// The entries of two runs over parts of the jobs, each run's job numbered as among all of them, in the order of
+/// those jobs; each run's own order stays.
+fn by_job<A, B>(
+    one: Vec<(usize, A, B)>,
+    one_jobs: &[usize],
+    two: Vec<(usize, A, B)>,
+    two_jobs: &[usize],
+) -> Vec<(usize, A, B)> {
+    let mut all: Vec<(usize, A, B)> = (one.into_iter().map(|(j, a, b)| (one_jobs[j], a, b)))
+        .chain(two.into_iter().map(|(j, a, b)| (two_jobs[j], a, b)))
+        .collect();
+    all.sort_by_key(|e| e.0);
+    all
+}
+
+/// Where the classes of the packages from the store are kept as one file for a vendor directory, merged, sorted and
+/// written out, and what they were found by (`build`: the Pun build, the project and vendor paths). A dump that
+/// changes only the root's classes reads this instead of the class cache file of each package.
+struct Blob {
+    file: std::path::PathBuf,
+    build: String,
+}
+
+impl Blob {
+    /// What the kept classes were found from: `build`, and each job over the store's packages with its class cache
+    /// file as it is now (the classes come from those files).
+    fn key(&self, jobs: &[&Job]) -> String {
+        let mut key = format!("pun-classes 1\n{}", self.build);
+        for job in jobs {
+            let cache = job.cache.as_deref().unwrap_or(Path::new(""));
+            let _ = writeln!(
+                key,
+                "{}\0{}\0{:?}\0{}\0{}\0{}\0{}",
+                job.dir,
+                job.given,
+                job.rule,
+                job.namespace,
+                job.exclude.as_ref().map_or("", Regex::as_str),
+                cache.display(),
+                crate::fingerprint::stamp(cache, false)
+            );
+        }
+        crate::php::sha1(key.as_bytes())
+    }
+
+    fn load(&self, key: &str) -> Option<Found> {
+        let text = std::fs::read(&self.file).ok()?;
+        let rest = text.strip_prefix(key.as_bytes())?.strip_prefix(b"\n")?;
+        let r = &mut Reader(rest);
+        let mut found = Found::default();
+        for _ in 0..r.u32()? {
+            let (class, path, classmap, static_line) = (r.str()?, r.str()?, r.str()?, r.str()?);
+            found.entries.push(Entry {
+                class,
+                path,
+                lines: Some(Lines {
+                    classmap,
+                    static_line: Some(static_line),
+                }),
+            });
+        }
+        for _ in 0..r.u32()? {
+            let (job, class) = (r.u32()? as usize, r.str()?);
+            let paths = (0..r.u32()?).map(|_| r.str()).collect::<Option<_>>()?;
+            found.ambiguous.push((job, class, paths));
+        }
+        for _ in 0..r.u32()? {
+            found
+                .violations
+                .push((r.u32()? as usize, r.str()?, r.str()?));
+        }
+        r.0.is_empty().then_some(found)
+    }
+
+    /// Keeps `found`, each entry rendered. Best effort: a failed write only costs the scan next time.
+    fn save(&self, key: &str, found: &Found) {
+        let mut out = Writer(format!("{key}\n").into_bytes());
+        let mut write = || -> Option<()> {
+            out.count(found.entries.len())?;
+            for e in &found.entries {
+                let lines = e.lines.as_ref()?;
+                for s in [
+                    &e.class,
+                    &e.path,
+                    &lines.classmap,
+                    lines.static_line.as_ref()?,
+                ] {
+                    out.str(s)?;
+                }
+            }
+            out.count(found.ambiguous.len())?;
+            for (job, class, paths) in &found.ambiguous {
+                out.count(*job)?;
+                out.str(class)?;
+                out.count(paths.len())?;
+                for p in paths {
+                    out.str(p)?;
+                }
+            }
+            out.count(found.violations.len())?;
+            for (job, path, warning) in &found.violations {
+                out.count(*job)?;
+                out.str(path)?;
+                out.str(warning)?;
+            }
+            Some(())
+        };
+        if write().is_some() {
+            let _ = crate::fetch::store(&self.file, &out.0);
+        }
+    }
+}
+
+/// The classes of `jobs`. The jobs over the store's packages (those with a class cache) find what they found last
+/// time, kept in `blob`, so only the others are run; the two parts are merged as one run finds them when neither
+/// lists a file the other does (the store's inside the vendor directory, the others outside) and no class is in
+/// both. Otherwise, or when a part fails, every job runs, as without the blob.
+fn scan_classes(
+    jobs: &[Job],
+    cwd: &str,
+    render: &Render,
+    blob: Option<&Blob>,
+    vendor: &str,
+) -> Result<Found> {
+    let (stable, other): (Vec<usize>, Vec<usize>) =
+        (0..jobs.len()).partition(|&i| jobs[i].cache.is_some());
+    let parts = || -> Option<Found> {
+        let blob = blob.filter(|_| !stable.is_empty())?;
+        let vendor = std::fs::canonicalize(vendor).ok()?;
+        let stable_jobs: Vec<&Job> = stable.iter().map(|&i| &jobs[i]).collect();
+        let kept = blob.load(&blob.key(&stable_jobs));
+        let kept = if let Some(kept) = kept {
+            kept
+        } else {
+            let run: Vec<Job> = stable_jobs.iter().map(|&j| j.clone()).collect();
+            let (mut found, listed) = Found::scan(&run, cwd).ok()?;
+            if !listed.iter().all(|p| p.starts_with(&vendor)) {
+                return None;
+            }
+            render.all(&mut found.entries).ok()?;
+            if (found.entries.iter())
+                .any(|e| e.lines.as_ref().is_none_or(|l| l.static_line.is_none()))
+            {
+                return None;
+            }
+            // After the run: it writes the class cache files the key reads.
+            blob.save(&blob.key(&stable_jobs), &found);
+            found
+        };
+        let run: Vec<Job> = other.iter().map(|&i| jobs[i].clone()).collect();
+        let (found, listed) = Found::scan(&run, cwd).ok()?;
+        if listed.iter().any(|p| p.starts_with(&vendor)) {
+            return None;
+        }
+        Found::merge(kept, &stable, found, &other)
+    };
+    match parts() {
+        Some(found) => Ok(found),
+        None => Ok(Found::scan(jobs, cwd)?.0),
+    }
 }
 
 fn dumped_push(dumped: &mut Dumped, target: &str, base: &str, name: &str, body: Option<String>) {
@@ -908,17 +1260,56 @@ fn real_file(o: &Options, loads: &Loads) -> String {
 /// The entries of one PHP array literal in `autoload_static.php`.
 type Entries = Vec<(Key, Php)>;
 
+/// A line of the static file's arrays as it is written: the leading spaces doubled and four more, none trailing.
+fn indent(line: &str) -> String {
+    static LEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^ *").unwrap());
+    let spaces = LEADING
+        .find(line.as_bytes())
+        .ok()
+        .flatten()
+        .map_or(0, |m| m.end());
+    let line = format!(
+        "    {}{}{}",
+        &line[..spaces],
+        &line[..spaces],
+        &line[spaces..]
+    );
+    line.trim_end_matches(' ').to_string()
+}
+
+/// The static file's replacements of absolute paths with ones relative to `vendor/composer`.
+fn static_pairs(target: &str, vendor: &str, base: &str) -> Vec<(String, String)> {
+    let rel_vendor = shortest_code(target, vendor, true, true);
+    let rel_base = shortest_code(target, base, true, true);
+    let abs = |p: &str| {
+        let quoted = export_str(&format!("{}/", p.trim_end_matches(['\\', '/'])));
+        format!(" => {}", &quoted[..quoted.len() - 1])
+    };
+    vec![
+        (abs(vendor), format!(" => {rel_vendor} . '/")),
+        (
+            abs(&format!("phar://{vendor}")),
+            format!(" => 'phar://' . {rel_vendor} . '/"),
+        ),
+        (abs(base), format!(" => {rel_base} . '/")),
+        (
+            abs(&format!("phar://{base}")),
+            format!(" => 'phar://' . {rel_base} . '/"),
+        ),
+    ]
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "long; to be split (code audit: functions over 100 lines)"
 )]
 fn static_file(suffix: &str, target: &str, vendor: &str, base: &str, maps: &StaticMaps) -> String {
-    static LEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^ *").unwrap());
     let StaticMaps {
         psr0,
         psr4,
         evaluated,
         classes,
+        class_lines,
         files,
     } = *maps;
     let values = |paths: &[String]| -> Vec<(Key, Php)> {
@@ -983,24 +1374,7 @@ fn static_file(suffix: &str, target: &str, vendor: &str, base: &str, maps: &Stat
         ("classMap", classes),
     ];
 
-    let rel_vendor = shortest_code(target, vendor, true, true);
-    let rel_base = shortest_code(target, base, true, true);
-    let abs = |p: &str| {
-        let quoted = export_str(&format!("{}/", p.trim_end_matches(['\\', '/'])));
-        format!(" => {}", &quoted[..quoted.len() - 1])
-    };
-    let pairs = [
-        (abs(vendor), format!(" => {rel_vendor} . '/")),
-        (
-            abs(&format!("phar://{vendor}")),
-            format!(" => 'phar://' . {rel_vendor} . '/"),
-        ),
-        (abs(base), format!(" => {rel_base} . '/")),
-        (
-            abs(&format!("phar://{base}")),
-            format!(" => 'phar://' . {rel_base} . '/"),
-        ),
-    ];
+    let pairs = static_pairs(target, vendor, base);
     let pair_refs: Vec<(&str, &str)> = pairs
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
@@ -1010,28 +1384,23 @@ fn static_file(suffix: &str, target: &str, vendor: &str, base: &str, maps: &Stat
     );
     let mut init = String::new();
     for (prop, value) in props {
-        if value.is_empty() {
-            continue;
-        }
-        let text = strtr(&var_export(&Php::Array(value)), &pair_refs);
-        let mut indented = String::new();
-        for line in text.split('\n') {
-            let spaces = LEADING
-                .find(line.as_bytes())
-                .ok()
-                .flatten()
-                .map_or(0, |m| m.end());
-            let line = format!(
-                "    {}{}{}",
-                &line[..spaces],
-                &line[..spaces],
-                &line[spaces..]
-            );
-            if !indented.is_empty() {
-                indented.push('\n');
+        let indented = match class_lines.filter(|_| prop == "classMap") {
+            // `array (`, a line per class, `)`, as the whole array is written.
+            Some(lines) if !lines.is_empty() => format!("array (\n{}\n    )", lines.join("\n")),
+            Some(_) => continue,
+            None if value.is_empty() => continue,
+            None => {
+                let text = strtr(&var_export(&Php::Array(value)), &pair_refs);
+                let mut indented = String::new();
+                for line in text.split('\n') {
+                    if !indented.is_empty() {
+                        indented.push('\n');
+                    }
+                    indented.push_str(&indent(line));
+                }
+                indented
             }
-            indented.push_str(line.trim_end_matches(' '));
-        }
+        };
         write!(
             out,
             "    public static ${prop} = {};\n\n",

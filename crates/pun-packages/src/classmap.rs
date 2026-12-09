@@ -339,6 +339,12 @@ pub struct ClassMap {
     ambiguous_index: HashMap<String, usize>,
     pub violations: Vec<(String, String)>,
     scanned: HashSet<PathBuf>,
+    /// The job `scan_all` is at, and the job each entry of `ambiguous` and `violations` came from.
+    job: usize,
+    pub ambiguous_jobs: Vec<usize>,
+    pub violation_jobs: Vec<usize>,
+    /// The resolved path of every file the jobs listed.
+    pub listed: Vec<PathBuf>,
 }
 
 impl ClassMap {
@@ -354,6 +360,7 @@ impl ClassMap {
                 } else {
                     (self.ambiguous_index).insert(class.to_string(), self.ambiguous.len());
                     (self.ambiguous).push((class.to_string(), vec![path.to_string()]));
+                    self.ambiguous_jobs.push(self.job);
                 }
             }
             Some(_) => {}
@@ -375,73 +382,6 @@ impl ClassMap {
         let mut map = self.map.clone();
         map.sort_by(|a, b| restore(&a.0).cmp(&restore(&b.0)));
         map
-    }
-
-    pub fn ambiguous_reported(&self) -> Vec<(&str, Vec<&str>)> {
-        static DUPLICATES: LazyLock<Regex> =
-            LazyLock::new(|| re(r"(?i)(?:^|/)(test|fixture|example|stub)s?/"));
-        (self.ambiguous.iter())
-            .filter_map(|(class, paths)| {
-                let kept: Vec<&str> = (paths.iter())
-                    .filter(|p| !DUPLICATES.is_match(p.as_bytes()).unwrap_or(false))
-                    .map(String::as_str)
-                    .collect();
-                (!kept.is_empty()).then_some((class.as_str(), kept))
-            })
-            .collect()
-    }
-
-    /// `ClassMap::findAmbiguousFolders` without a duplicates filter: how many folders of the mapped paths have
-    /// another spelling that differs only in ASCII case.
-    pub fn ambiguous_folders(&self) -> usize {
-        static ROOT: LazyLock<Regex> =
-            LazyLock::new(|| re(r"(?i)^(?:[0-9a-z]{2,}+:(?://(?:[a-z]:)?)?|[a-z]:)"));
-        let mut paths: Vec<String> = (self.map.iter().map(|(_, p)| p))
-            .chain(self.ambiguous.iter().flat_map(|(_, p)| p))
-            .map(|p| p.replace('\\', "/"))
-            .collect();
-        paths.sort();
-        let mut first: HashMap<String, String> = HashMap::new();
-        let mut variants: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut previous = "";
-        for path in &paths {
-            let common = (path.bytes().zip(previous.bytes()))
-                .take_while(|(a, b)| a == b)
-                .count();
-            // `strrpos($path, '/', $common - strlen($path) - 1)`: the last `/` at or before `common - 1`.
-            let skip_until = if common > 0 {
-                path.as_bytes()[..common]
-                    .iter()
-                    .rposition(|&b| b == b'/')
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            previous = path;
-            let folded = path.to_ascii_lowercase();
-            let root = (ROOT.find(path.as_bytes()).ok().flatten()).map_or(0, |m| m.end());
-            let mut offset = 0;
-            for name in path.split('/') {
-                let end = offset + name.len();
-                if !name.is_empty() && end > root && end > skip_until {
-                    let prefix = &folded[..end];
-                    match first.get(prefix) {
-                        None => {
-                            first.insert(prefix.to_string(), path[..end].to_string());
-                        }
-                        Some(f) if f.get(offset..) != Some(name) => {
-                            variants
-                                .entry(prefix.to_string())
-                                .or_default()
-                                .insert(name.to_string());
-                        }
-                        Some(_) => {}
-                    }
-                }
-                offset = end + 1;
-            }
-        }
-        variants.len()
     }
 
     pub fn scan_all(&mut self, jobs: &[Job], cwd: &str) -> Result<()> {
@@ -473,8 +413,11 @@ impl ClassMap {
                 None => parsed[unique[real]].clone().map_err(Error::msg),
             }
         };
-        for (job, listing) in jobs.iter().zip(&listed) {
+        for (i, (job, listing)) in jobs.iter().zip(&listed).enumerate() {
+            self.job = i;
             let listing = listing.as_ref().map_err(Error::msg)?;
+            self.listed
+                .extend(listing.files.iter().map(|f| f.1.clone()));
             if let (Some(file), None, true) = (&job.cache, &listing.cached, listing.cacheable) {
                 save(job, listing, file, &found)?;
             }
@@ -545,10 +488,71 @@ impl ClassMap {
                     short(base)
                 );
                 self.violations.push((path.to_string(), warning));
+                self.violation_jobs.push(self.job);
             }
         }
         valid
     }
+}
+
+/// `ClassMap::findAmbiguousFolders` without a duplicates filter: how many folders of `paths` have another
+/// spelling that differs only in ASCII case.
+pub fn ambiguous_folders<'a>(paths: impl Iterator<Item = &'a str>) -> usize {
+    static ROOT: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)^(?:[0-9a-z]{2,}+:(?://(?:[a-z]:)?)?|[a-z]:)"));
+    let mut paths: Vec<String> = paths.map(|p| p.replace('\\', "/")).collect();
+    paths.sort();
+    let mut first: HashMap<String, String> = HashMap::new();
+    let mut variants: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut previous = "";
+    for path in &paths {
+        let common = (path.bytes().zip(previous.bytes()))
+            .take_while(|(a, b)| a == b)
+            .count();
+        // `strrpos($path, '/', $common - strlen($path) - 1)`: the last `/` at or before `common - 1`.
+        let skip_until = if common > 0 {
+            path.as_bytes()[..common]
+                .iter()
+                .rposition(|&b| b == b'/')
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        previous = path;
+        let folded = path.to_ascii_lowercase();
+        let root = (ROOT.find(path.as_bytes()).ok().flatten()).map_or(0, |m| m.end());
+        let mut offset = 0;
+        for name in path.split('/') {
+            let end = offset + name.len();
+            if !name.is_empty() && end > root && end > skip_until {
+                let prefix = &folded[..end];
+                match first.get(prefix) {
+                    None => {
+                        first.insert(prefix.to_string(), path[..end].to_string());
+                    }
+                    Some(f) if f.get(offset..) != Some(name) => {
+                        variants
+                            .entry(prefix.to_string())
+                            .or_default()
+                            .insert(name.to_string());
+                    }
+                    Some(_) => {}
+                }
+            }
+            offset = end + 1;
+        }
+    }
+    variants.len()
+}
+
+/// The paths of an ambiguous class Composer warns about: not the ones in tests, fixtures, examples or stubs.
+pub fn reported(paths: &[String]) -> Vec<&str> {
+    static DUPLICATES: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)(?:^|/)(test|fixture|example|stub)s?/"));
+    (paths.iter())
+        .filter(|p| !DUPLICATES.is_match(p.as_bytes()).unwrap_or(false))
+        .map(String::as_str)
+        .collect()
 }
 
 #[derive(Debug, Clone)]

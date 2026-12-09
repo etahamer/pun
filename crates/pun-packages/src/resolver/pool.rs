@@ -45,6 +45,11 @@ pub trait Repository {
     fn advisories(&mut self, names: &[String]) -> Result<Vec<Advisory>>;
 
     fn list_entries(&mut self, names: &[String]) -> Result<Vec<ListEntry>>;
+
+    /// Fetches ahead, in one wave, what `load` will likely read for `names`. Nothing is kept that `load` would not
+    /// keep: a file `load` never asks for leaves no trace in the cache, and an error waits for the `load` that needs
+    /// it.
+    fn prefetch(&mut self, _names: &[String], _stabilities: &Stabilities) {}
 }
 
 #[derive(Default)]
@@ -268,6 +273,11 @@ impl Repository for Filtered<'_> {
             .into_iter()
             .filter(|e| self.allowed(&e.package))
             .collect())
+    }
+
+    fn prefetch(&mut self, names: &[String], stabilities: &Stabilities) {
+        let names: Vec<String> = names.iter().filter(|n| self.allowed(n)).cloned().collect();
+        self.inner.prefetch(&names, stabilities);
     }
 }
 
@@ -549,6 +559,29 @@ impl<'a> PoolBuilder<'a> {
         }
         let loaded = &self.loaded;
         self.to_load.retain(|name, _| !loaded.contains_key(name));
+        // The pool grows a batch at a time, each waiting for the last; the files of the root's requires, of the
+        // locked packages the update may change (all of them in a full update, the unlocked ones in a partial one)
+        // and of what those require are asked for together first.
+        let mut ahead: indexmap::IndexSet<String> = self.to_load.keys().cloned().collect();
+        for &p in request.lock.iter().flatten() {
+            let package = &arena[p];
+            if self.loaded.contains_key(&package.name) {
+                continue;
+            }
+            // The names it requires too: one it replaces or provides is not in the lock, yet loading its
+            // requirements reads its file.
+            let names =
+                std::iter::once(&package.name).chain(package.requires.iter().map(|l| &l.target));
+            for name in names {
+                if !is_platform(name) && !self.loaded.contains_key(name) {
+                    ahead.insert(name.clone());
+                }
+            }
+        }
+        let ahead: Vec<String> = ahead.into_iter().collect();
+        for repository in repositories.iter_mut() {
+            repository.prefetch(&ahead, self.stabilities);
+        }
         while !self.to_load.is_empty() {
             self.load_marked(&mut arena, repositories, request)?;
         }
