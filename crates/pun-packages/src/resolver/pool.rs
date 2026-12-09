@@ -557,14 +557,23 @@ impl<'a> PoolBuilder<'a> {
         }
         let loaded = &self.loaded;
         self.to_load.retain(|name, _| !loaded.contains_key(name));
-        // The pool grows a batch at a time, each waiting for the last; the files of the root's requires and of the
+        // The pool grows a batch at a time, each waiting for the last; the files of the root's requires, of the
         // locked packages the update may change (all of them in a full update, the unlocked ones in a partial one)
-        // are asked for together first.
+        // and of what those require are asked for together first.
         let mut ahead: indexmap::IndexSet<String> = self.to_load.keys().cloned().collect();
         for &p in request.lock.iter().flatten() {
-            let name = &arena[p].name;
-            if !is_platform(name) && !self.loaded.contains_key(name) {
-                ahead.insert(name.clone());
+            let package = &arena[p];
+            if self.loaded.contains_key(&package.name) {
+                continue;
+            }
+            // The names it requires too: one it replaces or provides is not in the lock, yet loading its
+            // requirements reads its file.
+            let names =
+                std::iter::once(&package.name).chain(package.requires.iter().map(|l| &l.target));
+            for name in names {
+                if !is_platform(name) && !self.loaded.contains_key(name) {
+                    ahead.insert(name.clone());
+                }
             }
         }
         let ahead: Vec<String> = ahead.into_iter().collect();
