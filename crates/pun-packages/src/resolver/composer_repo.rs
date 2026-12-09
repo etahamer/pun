@@ -27,6 +27,17 @@ pub struct ComposerRepository<'a> {
     filter_metadata: bool,
     advisory_metadata: bool,
     files: HashMap<String, Option<File>>,
+    /// The files `prefetch` named, asked for with the next wave `load` sends.
+    wanted_ahead: Vec<String>,
+    /// Answers to requests sent ahead, not yet applied: the cache is written or touched only when `load` (or a
+    /// policy check) reads the file, as Composer does.
+    ahead: HashMap<String, Answer>,
+}
+
+/// A metadata request's answer before it touches the cache: the cached text it was sent with, and the response.
+struct Answer {
+    cached: Option<Vec<u8>>,
+    response: Result<Fetched>,
 }
 
 #[derive(Deserialize)]
@@ -133,7 +144,50 @@ impl<'a> ComposerRepository<'a> {
             filter_metadata: false,
             advisory_metadata: false,
             files: HashMap::new(),
+            wanted_ahead: vec![],
+            ahead: HashMap::new(),
         }
+    }
+
+    /// The jobs that read `files` now: each answered ahead already, or sent with this wave.
+    fn jobs(&mut self, files: &[&String], read: bool) -> Vec<Job> {
+        (files.iter())
+            .map(|file| {
+                let url = self.metadata_url.replace("%package%", file);
+                let key = format!("provider-{}.json", file.replace('/', "~"));
+                Job {
+                    file: (*file).clone(),
+                    url,
+                    path: self.cache_path(&key),
+                    answer: self.ahead.remove(*file),
+                    read,
+                }
+            })
+            .collect()
+    }
+
+    /// Runs `jobs` with the files `prefetch` named that are not read or held yet, keeping the answers of those.
+    fn run(&mut self, mut jobs: Vec<Job>) -> Result<()> {
+        let ahead: Vec<String> = std::mem::take(&mut self.wanted_ahead);
+        let ahead: Vec<&String> = (ahead.iter())
+            .filter(|f| {
+                !self.files.contains_key(*f)
+                    && !self.ahead.contains_key(*f)
+                    && !jobs.iter().any(|j| j.file == **f)
+            })
+            .collect();
+        jobs.extend(self.jobs(&ahead, false));
+        for (file, done) in fetch_all(self.fetcher, jobs) {
+            match done {
+                Done::Read(data) => {
+                    self.files.insert(file, data?);
+                }
+                Done::Held(answer) => {
+                    self.ahead.insert(file, answer);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn root(&mut self) -> Result<()> {
@@ -166,18 +220,11 @@ impl<'a> ComposerRepository<'a> {
     /// `getSecurityAdvisories` do for the packages in the pool: a package locked by a partial update, or supplied by
     /// another repository, is still checked against this repository's lists.
     fn fetch_missing(&mut self, names: &[String]) -> Result<()> {
-        let jobs: Vec<(String, String, Option<PathBuf>)> = (names.iter())
+        let missing: Vec<&String> = (names.iter())
             .filter(|n| !is_platform(n) && *n != "__root__" && !self.files.contains_key(*n))
-            .map(|name| {
-                let url = self.metadata_url.replace("%package%", name);
-                let key = format!("provider-{}.json", name.replace('/', "~"));
-                (name.clone(), url, self.cache_path(&key))
-            })
             .collect();
-        for (file, data) in fetch_all(self.fetcher, jobs) {
-            self.files.insert(file, data?);
-        }
-        Ok(())
+        let jobs = self.jobs(&missing, true);
+        self.run(jobs)
     }
 
     /// Reads the root and the files of `names` when the root says its files carry `which` policy data.
@@ -236,11 +283,25 @@ fn fetch_file(
     cache: Option<PathBuf>,
     cached: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>> {
+    apply(url, cache, ask(fetcher, url, cached))
+}
+
+/// Sends the request for a metadata file, conditional on the cached copy's stamp, without touching the cache.
+fn ask(fetcher: &Fetcher, url: &str, cached: Option<Vec<u8>>) -> Answer {
     let (cached, since) = match cached.and_then(|t| last_modified(&t).map(|m| (t, m))) {
         Some((text, since)) => (Some(text), since),
         None => (None, None),
     };
-    let response = match fetcher.metadata(url, since.as_deref()) {
+    Answer {
+        response: fetcher.metadata(url, since.as_deref()),
+        cached,
+    }
+}
+
+/// The file an answer gives, refreshing the cache with it as Composer does when it reads the file.
+fn apply(url: &str, cache: Option<PathBuf>, answer: Answer) -> Result<Option<Vec<u8>>> {
+    let Answer { cached, response } = answer;
+    let response = match response {
         Ok(r) => r,
         Err(_) if cached.is_some() => return Ok(cached),
         Err(e) => return Err(e).with_context(|| format!("fetching {}", redact(url))),
@@ -270,10 +331,21 @@ fn fetch_file(
 
 const PARALLEL: usize = 48;
 
-fn fetch_all(
-    fetcher: &Fetcher,
-    jobs: Vec<(String, String, Option<PathBuf>)>,
-) -> Vec<(String, Result<Option<File>>)> {
+/// A metadata file to read (`read`) or only to ask for ahead, with the answer already given ahead, if any.
+struct Job {
+    file: String,
+    url: String,
+    path: Option<PathBuf>,
+    answer: Option<Answer>,
+    read: bool,
+}
+
+enum Done {
+    Read(Result<Option<File>>),
+    Held(Answer),
+}
+
+fn fetch_all(fetcher: &Fetcher, jobs: Vec<Job>) -> Vec<(String, Done)> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let jobs: Vec<std::sync::Mutex<Option<_>>> = jobs
         .into_iter()
@@ -288,18 +360,31 @@ fn fetch_all(
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(job) = jobs.get(i) else { break };
-                    let (file, url, path) = job
+                    let Job {
+                        file,
+                        url,
+                        path,
+                        answer,
+                        read,
+                    } = job
                         .lock()
                         .expect("a job")
                         .take()
                         .expect("each job runs once");
-                    let cached = path.as_ref().and_then(|p| std::fs::read(p).ok());
-                    let result = fetch_file(fetcher, &url, path, cached).and_then(|text| {
-                        (text.map(|t| serde_json::from_slice::<File>(&t)))
-                            .transpose()
-                            .with_context(|| format!("{} is not valid metadata", redact(&url)))
+                    let answer = answer.unwrap_or_else(|| {
+                        let cached = path.as_ref().and_then(|p| std::fs::read(p).ok());
+                        ask(fetcher, &url, cached)
                     });
-                    *results[i].lock().expect("a result") = Some((file, result));
+                    let done = if read {
+                        Done::Read(apply(&url, path, answer).and_then(|text| {
+                            (text.map(|t| serde_json::from_slice::<File>(&t)))
+                                .transpose()
+                                .with_context(|| format!("{} is not valid metadata", redact(&url)))
+                        }))
+                    } else {
+                        Done::Held(answer)
+                    };
+                    *results[i].lock().expect("a result") = Some((file, done));
                 }
             });
         }
@@ -513,20 +598,12 @@ impl Repository for ComposerRepository<'_> {
             });
         }
         self.root()?;
-        let missing: Vec<&String> = (wanted.iter().map(|w| &w.0))
-            .filter(|f| !self.files.contains_key(*f))
+        let missing: Vec<String> = (wanted.iter().map(|w| w.0.clone()))
+            .filter(|f| !self.files.contains_key(f))
             .collect();
-        let jobs: Vec<(String, String, Option<PathBuf>)> = (missing.iter())
-            .map(|file| {
-                let url = self.metadata_url.replace("%package%", file);
-                let key = format!("provider-{}.json", file.replace('/', "~"));
-                ((*file).clone(), url, self.cache_path(&key))
-            })
-            .collect();
-        let fetched = fetch_all(self.fetcher, jobs);
-        for (file, data) in fetched {
-            self.files.insert(file, data?);
-        }
+        let missing: Vec<&String> = missing.iter().collect();
+        let jobs = self.jobs(&missing, true);
+        self.run(jobs)?;
         let (url, notify) = (&self.url, &self.notify);
         let decoded: Vec<Option<Result<_>>> = (wanted.par_iter())
             .map(|(file, name, constraint)| {
@@ -582,6 +659,19 @@ impl Repository for ComposerRepository<'_> {
             packages.extend(order.into_iter().map(|p| p + offset));
         }
         Ok(Found { names, packages })
+    }
+
+    /// The files `load` reads for `names`, as it names them, go out with its next wave.
+    fn prefetch(&mut self, names: &[String], stabilities: &Stabilities) {
+        for name in names {
+            if is_platform(name) || name == "__root__" {
+                continue;
+            }
+            self.wanted_ahead.push(name.clone());
+            if stabilities.accepts(&[name], stability_value("dev")) {
+                self.wanted_ahead.push(format!("{name}~dev"));
+            }
+        }
     }
 
     fn advisories(&mut self, names: &[String]) -> Result<Vec<Advisory>> {
@@ -927,6 +1017,90 @@ mod tests {
             "no solution"
         );
         requests(&seen);
+    }
+
+    /// The files `prefetch` names go out with the next wave `load` sends, but the cache gets only the ones a load
+    /// reads, when it reads them: what Composer's cache holds after an update stays the same.
+    #[test]
+    fn prefetched_files_wait_for_the_load_that_reads_them() {
+        let (base, seen, down) = serve(&[]);
+        let dir = scratch("prefetch");
+        let fetcher = Fetcher::new(Some(dir.clone()), crate::fetch::Auth::default(), false);
+        let cache = dir.join(format!("repo/{}", cache_name(&base)));
+        let stable = Stabilities::default();
+        let batch =
+            |name: &str| vec![(name.to_string(), crate::constraint::parse("^1.0").unwrap())];
+        let mut arena = vec![];
+        let mut repo = ComposerRepository::open(&fetcher, &base);
+        let names = ["acme/lib", "acme/util", "acme/minified"].map(String::from);
+        repo.prefetch(&names, &stable);
+        let found =
+            (repo.load(1, &mut arena, &batch("acme/lib"), &stable, &Loaded::new())).unwrap();
+        assert_eq!(found.names, ["acme/lib"]);
+        let asked: Vec<String> = requests(&seen).into_iter().map(|r| r.0).collect();
+        assert_eq!(
+            asked,
+            [
+                "/p2/acme/lib.json",
+                "/p2/acme/minified.json",
+                "/p2/acme/util.json",
+                "/packages.json"
+            ]
+        );
+        assert!(cache.join("provider-acme~lib.json").exists());
+        assert!(!cache.join("provider-acme~util.json").exists());
+        assert!(!cache.join("provider-acme~minified.json").exists());
+
+        // The answer was kept: util loads with the server down, and only then reaches the cache.
+        down.store(true, std::sync::atomic::Ordering::Relaxed);
+        let found =
+            (repo.load(1, &mut arena, &batch("acme/util"), &stable, &Loaded::new())).unwrap();
+        assert_eq!(found.names, ["acme/util"]);
+        assert_eq!(found.packages.len(), 2);
+        assert!(requests(&seen).is_empty());
+        assert!(cache.join("provider-acme~util.json").exists());
+        assert!(!cache.join("provider-acme~minified.json").exists());
+
+        // Without the prefetch, the file is asked for when it is loaded.
+        let mut cold = ComposerRepository::open(&fetcher, &base);
+        assert!(
+            cold.load(
+                1,
+                &mut arena,
+                &batch("acme/minified"),
+                &stable,
+                &Loaded::new()
+            )
+            .is_err()
+        );
+        down.store(false, std::sync::atomic::Ordering::Relaxed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A full update asks for every locked package's file at once, yet a package the update drops is never read,
+    /// so its file stays out of the cache, as under Composer.
+    #[test]
+    fn a_full_update_caches_only_what_it_reads() {
+        let (base, seen, _) = serve(&[]);
+        let dir = scratch("dropped");
+        let fetcher = Fetcher::new(Some(dir.clone()), crate::fetch::Auth::default(), false);
+        let manifest = manifest(&base, json!({"acme/lib": "^1.0"}));
+        let lock = json!({"content-hash": "x", "packages-dev": [], "packages": [
+            {"name": "acme/lib", "version": "1.0.0", "type": "library"},
+            {"name": "acme/minified", "version": "2.0.0", "type": "library"},
+            {"name": "acme/util", "version": "1.1.0", "type": "library"}
+        ]});
+        let locked = resolve_with(&fetcher, &manifest, Some(&lock), &[]).unwrap();
+        assert!(!locked.contains("acme/minified"), "{locked}");
+        let asked: Vec<String> = requests(&seen).into_iter().map(|r| r.0).collect();
+        assert!(
+            asked.contains(&"/p2/acme/minified.json".to_string()),
+            "{asked:?}"
+        );
+        let cache = dir.join(format!("repo/{}", cache_name(&base)));
+        assert!(cache.join("provider-acme~util.json").exists());
+        assert!(!cache.join("provider-acme~minified.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn requests(seen: &Seen) -> Vec<(String, Option<String>)> {
