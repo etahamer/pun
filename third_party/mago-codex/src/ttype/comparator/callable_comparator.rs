@@ -9,6 +9,7 @@ use crate::ttype::atomic::callable::parameter::TCallableParameter;
 use crate::ttype::atomic::object::TObject;
 use crate::ttype::cast::can_atomic_be_callable;
 use crate::ttype::cast::cast_atomic_to_callable;
+use crate::ttype::cast::split_array_callable;
 use crate::ttype::comparator::ComparisonResult;
 use crate::ttype::comparator::union_comparator;
 use crate::ttype::expander::get_signature_of_function_like_identifier;
@@ -42,6 +43,10 @@ pub(crate) fn is_contained_by(
                     && container_signature.get_return_type().is_none_or(|ty| ty.is_vanilla_mixed())));
         atomic_comparison_result.is_only_accepted |= accepted && !definite;
         return accepted;
+    }
+
+    if let Some(parts) = split_array_callable(input_type_part) {
+        return parts.iter().all(|part| is_contained_by(codebase, part, container_type_part, atomic_comparison_result));
     }
 
     let Some(input_callable) = cast_atomic_to_callable(input_type_part, codebase, None) else {
@@ -104,7 +109,7 @@ pub(crate) fn is_contained_by(
         } else if let Some(last_parameter) = container_params.last().filter(|p| p.is_variadic()) {
             container_parameter = last_parameter;
         } else {
-            if input_parameter.has_default() {
+            if input_parameter.has_default() || input_parameter.is_variadic() {
                 break;
             }
 
@@ -288,6 +293,44 @@ fn bind_own_templates_in(
                     if let (Some(parameter_part), Some(container_part)) = (parameter_part, container_part) {
                         bind_own_templates_in(codebase, templates, &parameter_part, &container_part, bounds);
                     }
+                }
+            }
+        }
+        TAtomic::Iterable(iterable) => {
+            for container_atomic in container_type.types.iter() {
+                match container_atomic {
+                    TAtomic::Array(container_array) => {
+                        if let Some(container_key) = container_array.get_key_type() {
+                            bind_own_templates_in(codebase, templates, iterable.get_key_type(), &container_key, bounds);
+                        }
+
+                        if let Some(container_value) = container_array.get_value_type() {
+                            bind_own_templates_in(
+                                codebase,
+                                templates,
+                                iterable.get_value_type(),
+                                &container_value,
+                                bounds,
+                            );
+                        }
+                    }
+                    TAtomic::Iterable(container_iterable) => {
+                        bind_own_templates_in(
+                            codebase,
+                            templates,
+                            iterable.get_key_type(),
+                            container_iterable.get_key_type(),
+                            bounds,
+                        );
+                        bind_own_templates_in(
+                            codebase,
+                            templates,
+                            iterable.get_value_type(),
+                            container_iterable.get_value_type(),
+                            bounds,
+                        );
+                    }
+                    _ => {}
                 }
             }
         }

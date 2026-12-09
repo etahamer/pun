@@ -69,6 +69,7 @@ where
     pub(super) external_analysis_session: Option<&'ctx ExternalAnalysisSession>,
     pub(super) additional_symbol_references: Option<&'ctx SymbolReferences>,
     pub(super) property_types: HashMap<(Word, bool), PropertyTypes>,
+    pub(super) reconciling_docblock_type: bool,
     class_initializers: WordMap<WordSet>,
     /// Initializer values from the full expression analyzer, keyed by declaration identity.
     pub(super) constant_types: HashMap<Span, TUnion>,
@@ -123,6 +124,7 @@ where
             external_analysis_session,
             additional_symbol_references,
             property_types: HashMap::default(),
+            reconciling_docblock_type: false,
             class_initializers: WordMap::default(),
             constant_types: HashMap::default(),
             raw_callback_gather_depth: 0,

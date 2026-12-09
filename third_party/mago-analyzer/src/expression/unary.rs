@@ -204,8 +204,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
             }
             UnaryPrefixOperator::Not(_) => {
                 let resulting_type = match operand_type {
-                    Some(t) if t.is_always_truthy() => get_false(),
-                    Some(t) if t.is_always_falsy() => get_true(),
+                    Some(t) if t.is_always_truthy() => get_false().with_from_docblock(t.from_docblock()),
+                    Some(t) if t.is_always_falsy() => get_true().with_from_docblock(t.from_docblock()),
                     _ => get_bool(),
                 };
 
@@ -236,10 +236,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
                                 }
                             },
                             TScalar::Integer(integer) => {
-                                if integer.get_literal_value() == Some(i64::MIN) {
-                                    resulting_types.push(TAtomic::Scalar(TScalar::literal_float(-(i64::MIN as f64))));
-                                } else {
+                                let only_php_int_min = integer.get_maximum_value() == Some(i64::MIN);
+                                if !only_php_int_min {
                                     resulting_types.push(TAtomic::Scalar(TScalar::Integer(integer.negated())));
+                                }
+
+                                if only_php_int_min || integer.get_minimum_value() == Some(i64::MIN) {
+                                    resulting_types.push(TAtomic::Scalar(TScalar::literal_float(-(i64::MIN as f64))));
                                 }
                             }
                             TScalar::Float(float) => match float {
@@ -805,7 +808,9 @@ where
                 TScalar::Integer(int_scalar) => {
                     let resulting_integer = int_scalar.add(TInteger::literal(1));
 
-                    if block_context.flags.inside_loop() {
+                    if block_context.flags.inside_loop()
+                        && !assigned_earlier_in_this_pass(operand, block_context, operation_span)
+                    {
                         possibilities.push(TAtomic::Scalar(TScalar::Integer(match resulting_integer {
                             TInteger::Literal(value) => TInteger::From(value),
                             integer => integer,
@@ -1071,7 +1076,9 @@ where
             TAtomic::Scalar(scalar) => {
                 match scalar {
                     TScalar::Integer(int_scalar) => {
-                        if block_context.flags.inside_loop() {
+                        if block_context.flags.inside_loop()
+                            && !assigned_earlier_in_this_pass(operand, block_context, operation_span)
+                        {
                             // Do not set literal value in loop context.
                             // TODO(azjez): we should set the type to a range here.
                             possibilities.push(TAtomic::Scalar(TScalar::int()));
@@ -2364,6 +2371,23 @@ where
             .collect::<Vec<_>>();
 
     TUnion::from_vec(combine(results, context.codebase, CombinerOptions::default()))
+}
+
+/// Whether this pass of the loop assigned the variable on every path before the operation, so its value does not
+/// come from an earlier pass.
+fn assigned_earlier_in_this_pass(
+    operand: &Expression<'_>,
+    block_context: &BlockContext<'_>,
+    operation_span: Span,
+) -> bool {
+    let Expression::Variable(Variable::Direct(variable)) = operand else {
+        return false;
+    };
+
+    block_context
+        .assigned_variable_ids
+        .get(&word(variable.name))
+        .is_some_and(|offset| *offset >= block_context.loop_bounds.0 && *offset < operation_span.start.offset)
 }
 
 #[cfg(test)]

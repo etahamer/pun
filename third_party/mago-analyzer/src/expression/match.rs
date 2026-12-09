@@ -1,12 +1,12 @@
 use std::collections::hash_map::Entry;
 use std::convert::AsRef;
-use std::ops::Deref;
 use std::rc::Rc;
 
+use foldhash::HashSet;
 use mago_algebra::AssertionMap;
 
 use mago_algebra::clause::Clause;
-use mago_algebra::saturate_clauses;
+use mago_algebra::saturated::SaturatedClauses;
 use mago_allocator::Arena;
 use mago_codex::consts::MAX_ENUM_CASES_FOR_ANALYSIS;
 use mago_codex::metadata::CodebaseMetadata;
@@ -29,6 +29,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Match;
 use mago_syntax::cst::MatchArm;
 use mago_syntax::cst::MatchDefaultArm;
@@ -217,6 +218,13 @@ fn expand_finite_match_type(r#type: &TUnion, codebase: &CodebaseMetadata) -> Opt
     (!alternatives.is_empty()).then_some(alternatives)
 }
 
+fn literal_string_value<'arena>(expression: &Expression<'arena>) -> Option<&'arena [u8]> {
+    match unwrap_expression(expression) {
+        Expression::Literal(Literal::String(string)) => string.value,
+        _ => None,
+    }
+}
+
 fn get_finite_singleton(r#type: &TUnion) -> Option<&TAtomic> {
     let atomic = r#type.is_single().then(|| r#type.get_single())?;
 
@@ -329,6 +337,7 @@ where
         let mut arm_body_types: Vec<Rc<TUnion>> = Vec::new();
         let mut arm_exit_contexts: Vec<BlockContext<'ctx>> = Vec::new();
         let mut running_else_context = self.block_context.clone();
+        let mut running_clauses = SaturatedClauses::from(running_else_context.clauses.clone());
         let last_expression_arm_index = expression_arms.len().saturating_sub(1);
         let mut previous_arms_executed = ArmExecutionStatus::Never;
 
@@ -347,6 +356,7 @@ where
             self.context.codebase,
         )
         .is_some();
+        let mut earlier_strings: HashSet<&[u8]> = HashSet::default();
         for (i, expression_arm) in expression_arms.iter().enumerate() {
             is_exhaustive = is_exhaustive || {
                 running_else_context.locals.get(&subject_id).is_some_and(|t| t.is_never())
@@ -354,6 +364,19 @@ where
                         .iter()
                         .any(|var_id| running_else_context.locals.get(var_id).is_some_and(|t| t.is_never()))
             };
+
+            if !is_exhaustive
+                && expression_arm.conditions.iter().all(|condition| {
+                    literal_string_value(condition).is_some_and(|value| earlier_strings.contains(value))
+                })
+            {
+                self.report_unreachable_arm(expression_arm, "An earlier arm already matches this string.");
+
+                continue;
+            }
+
+            earlier_strings
+                .extend(expression_arm.conditions.iter().filter_map(|condition| literal_string_value(condition)));
 
             let is_last_arm = i == last_expression_arm_index && first_default_arm.is_none();
             let has_boolean_literal_conditions =
@@ -367,6 +390,7 @@ where
                 &subject_for_conditions,
                 expression_arm,
                 &mut running_else_context,
+                &mut running_clauses,
                 &mut arm_body_types,
                 &mut arm_exit_contexts,
                 is_last_arm,
@@ -538,6 +562,7 @@ where
         subject_expr: &Expression<'arena>,
         expression_arm: &MatchExpressionArm<'arena>,
         running_else_context: &mut BlockContext<'ctx>,
+        running_clauses: &mut SaturatedClauses,
         arm_body_types: &mut Vec<Rc<TUnion>>,
         arm_exit_contexts: &mut Vec<BlockContext<'ctx>>,
         is_last: bool,
@@ -590,7 +615,13 @@ where
             return Ok((ArmExecutionStatus::Never, Vec::new(), Vec::new()));
         }
 
+        if !running_clauses.is(&running_else_context.clauses) {
+            *running_clauses = SaturatedClauses::from(running_else_context.clauses.clone());
+        }
+
+        let running_else_clauses = std::mem::take(&mut running_else_context.clauses);
         let mut arm_body_context = running_else_context.clone();
+        running_else_context.clauses = running_else_clauses;
         let assertion_context = self.context.get_assertion_context_from_block(&arm_body_context);
 
         let arm_clauses = get_formula(
@@ -644,28 +675,28 @@ where
             );
         }
 
-        let combined_clauses: Vec<_> = saturate_clauses(
-            arm_clauses
+        let arm_body_clauses = running_clauses.saturate_around(
+            &arm_clauses
                 .iter()
                 .chain(original_arm_clauses.iter())
                 .chain(nullsafe_subject_clauses.iter())
-                .chain(arm_body_context.clauses.iter().map(Deref::deref)),
+                .cloned()
+                .map(Rc::new)
+                .collect::<Vec<_>>(),
+            &[],
             &self.context.settings.algebra_thresholds(),
-        )
-        .into_iter()
-        .map(Rc::new)
-        .collect();
+        );
 
+        let applied_clause_hashes = running_clauses.hashes();
         let mut arm_referenced_ids = WordSet::default();
         let (reconcilable_types, active_types) = mago_algebra::find_satisfying_assignments_iter(
-            combined_clauses.iter().map(Rc::as_ref),
+            arm_body_clauses.added().map(Rc::as_ref).filter(|clause| !applied_clause_hashes.contains(&clause.hash)),
             None,
             &mut arm_referenced_ids,
         );
 
-        arm_body_context.clauses.clone_from(&combined_clauses);
+        let mut changed_variable_ids = WordSet::default();
         if !reconcilable_types.is_empty() {
-            let mut changed_variable_ids = WordSet::default();
             reconcile_keyed_types(
                 self.context,
                 &reconcilable_types,
@@ -677,9 +708,9 @@ where
                 false,
                 false,
             );
-
-            BlockContext::retain_unreconciled_clauses(&mut arm_body_context.clauses, &changed_variable_ids);
         }
+
+        arm_body_context.clauses = arm_body_clauses.without_mentions_of(&changed_variable_ids);
 
         for condition in &expression_arm.conditions {
             extract_function_constant_existence(condition, self.artifacts, &mut arm_body_context, false);
@@ -715,18 +746,12 @@ where
             None => Vec::new(),
         };
 
-        running_else_context.clauses = saturate_clauses(
-            running_else_context
-                .clauses
-                .iter()
-                .map(Deref::deref)
-                .chain(negated_arm_clauses.iter())
-                .chain(negated_original_arm_clauses.iter()),
+        running_clauses.saturate_with(
+            negated_arm_clauses.iter().chain(&negated_original_arm_clauses).cloned().map(Rc::new),
             &self.context.settings.algebra_thresholds(),
-        )
-        .into_iter()
-        .map(Rc::new)
-        .collect();
+        );
+        running_else_context.clauses.clear();
+        running_else_context.clauses.extend_from_slice(running_clauses);
 
         Ok((arm_status, negated_arm_clauses, negated_original_arm_clauses))
     }

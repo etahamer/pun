@@ -3,7 +3,7 @@ title: pun install
 description: Install dependencies from composer.lock.
 ---
 
-Install the packages in `composer.lock` into `vendor/`. The result matches `composer install`.
+Install the packages in `composer.lock` into `vendor/`. The result matches `composer install`. Also runs as `pun i` and `pun composer install`.
 
 ## Usage
 
@@ -33,6 +33,28 @@ pun install --ignore-platform-req=ext-imagick
 | `--ignore-platform-reqs` | Ignore all platform requirements. |
 | `--link-mode=<mode>` | `hardlink` (default), `clone` or `copy`. Also `PUN_LINK_MODE`. |
 | `-d`, `--working-dir=<dir>` | Run in `<dir>`. |
+| `--dry-run` | List what would be installed, updated and removed. Runs no scripts and changes nothing. |
+| `--download-only` | Download the archives into Composer's cache. Runs the install scripts, leaves `vendor/` alone. |
+| `--prefer-dist`, `--prefer-install=dist\|auto` | Install from dist archives, as Pun always does. |
+| `--prefer-source`, `--prefer-install=source` | Composer clones packages that have a source. Pun can't, so a package to install that has a source exits 2. |
+| `--strict-psr-autoloader` | Exit 6 when a class breaks its PSR-0 or PSR-4 rule. Needs `-o` or `-a`. Also `config.strict-psr-autoloader`. |
+| `--no-blocking`, `--no-security-blocking` | Turn off every blocking policy (advisories, malware, abandoned, cooldown) for this run. |
+| `--audit-format=<format>` | Accepted. Pun runs no audit. |
+| `--dev` | Has no effect, as in Composer. |
+
+### Composer's global options
+
+Every package command (`install`, `update`, `require`, `remove` and `pun composer ...`) takes Composer's global options, with Composer's effect:
+
+| Option | Description |
+| --- | --- |
+| `-n`, `--no-interaction` | Ask nothing. Also without a terminal, under `-q`, or with `COMPOSER_NO_INTERACTION`. |
+| `-q`, `--quiet` | Print nothing but errors. Scripts print nothing either. |
+| `-v`, `-vv`, `-vvv` | More detail. Scripts see it as `SHELL_VERBOSITY`. |
+| `--ansi`, `--no-ansi` | Colour the output, or don't. |
+| `--no-cache` | Read and write no cache: neither Composer's (scripts see `COMPOSER_CACHE_DIR=/dev/null`) nor Pun's store. |
+| `--profile` | Accepted. Pun always prints the time a command took. |
+| `--no-progress`, `--no-suggest` | Accepted. Pun shows no progress bars, and `--no-suggest` has no effect in Composer either. |
 
 ## What happens
 
@@ -45,6 +67,25 @@ pun install --ignore-platform-req=ext-imagick
 - Stops a script command after Composer's `process-timeout` (300 seconds by default), as Composer does.
 - Skips the work when nothing changed since the last install.
 
+## Environment variables
+
+Pun reads Composer's environment variables, as Composer does:
+
+| Variable | Effect |
+| --- | --- |
+| `COMPOSER` | The composer.json to read, such as `other.json`. Its lock is `other.lock`. |
+| `COMPOSER_NO_DEV` | Same as `--no-dev`. |
+| `COMPOSER_VENDOR_DIR`, `COMPOSER_BIN_DIR` | Override `config.vendor-dir` and `config.bin-dir`. |
+| `COMPOSER_MIRROR_PATH_REPOS` | Copy path repositories instead of symlinking them, unless their options set `symlink`. |
+| `COMPOSER_ROOT_VERSION` | The project's own version, when composer.json has none. |
+| `COMPOSER_IGNORE_PLATFORM_REQ`, `COMPOSER_IGNORE_PLATFORM_REQS` | Same as `--ignore-platform-req` (a comma-separated list) and `--ignore-platform-reqs`. |
+| `COMPOSER_SKIP_SCRIPTS` | A comma-separated list of events whose scripts don't run. |
+| `COMPOSER_HOME`, `COMPOSER_CACHE_DIR`, `COMPOSER_AUTH`, `COMPOSER_PROCESS_TIMEOUT`, `COMPOSER_MAX_PARALLEL_HTTP`, `COMPOSER_HTACCESS_PROTECT` | As in Composer. |
+
+Scripts get `COMPOSER_DEV_MODE`, `PHP_BINARY` (the resolved PHP, such as `/usr/bin/php8.5`), `COMPOSER_BINARY` (the resolved `composer` on your `PATH`, when there is one) and `SHELL_VERBOSITY`.
+
+With `config.lock` set to `false`, Pun neither reads nor writes `composer.lock`, as Composer does.
+
 With `hardlink`, editing a file in `vendor/` also changes it in other projects. Use `clone` or `copy` if you edit `vendor/` by hand. Switching an install to `clone` or `copy` gives the packages still hardlinked their own files.
 
 ## Limitations
@@ -53,6 +94,8 @@ With `hardlink`, editing a file in `vendor/` also changes it in other projects. 
 - Plugins don't get package events, `pre-operations-exec`, `pre-pool-create` or download events.
 - No custom installer paths, such as `composer/installers`, and no plugin commands.
 - A class added by hand to a package in `vendor/` reaches the class map only after that package is installed again.
+- No security audit: `--audit` exits 2.
+- `pun install <package>` and `--no-install` exit 2, as Composer refuses them: use `pun require` and `pun update --no-install`.
 
 ## Exit codes
 
@@ -61,3 +104,4 @@ With `hardlink`, editing a file in `vendor/` also changes it in other projects. 
 | 0 | Installed. |
 | 2 | No `composer.json`, a lock this PHP can't install, or a failed download or script. |
 | 4 | The lock is missing a package that `composer.json` requires. |
+| 6 | `--strict-psr-autoloader` found a PSR violation. |

@@ -4,7 +4,6 @@ use mago_allocator::Arena;
 use mago_codex::assertion::Assertion;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::TType;
-use mago_codex::ttype::add_optional_union_type;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::callable::TCallableSignature;
@@ -12,6 +11,7 @@ use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::cast::can_atomic_be_callable;
 use mago_codex::ttype::cast::cast_atomic_to_callable;
+use mago_codex::ttype::cast::split_array_callables;
 use mago_codex::ttype::expander::contains_parameter_variable;
 use mago_codex::ttype::get_error;
 use mago_codex::ttype::get_mixed;
@@ -35,10 +35,10 @@ use crate::error::AnalysisError;
 use crate::expression::call::analyze_invocation_targets;
 use crate::expression::call::get_function_like_target;
 use crate::expression::call::get_function_like_target_with_skip;
+use crate::expression::call::narrow_remembered_call;
 use crate::invocation::InvocationArgumentsSource;
 use crate::invocation::InvocationTarget;
 use crate::plugin::ExpressionHookResult;
-use crate::reconciler::assertion_reconciler;
 use crate::utils::expression::get_remembered_function_call_id;
 use crate::plugin::context::HookContext;
 use crate::visibility::is_callable_method_inaccessible;
@@ -158,30 +158,9 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for FunctionCall<'arena> {
         // rememberPossiblyImpureFunctionValues: the call's type as an earlier condition on the same call narrowed it
         if let Some(id) = get_remembered_function_call_id(self, context.resolved_names, context.codebase) {
             if let Some(assertions) = block_context.stable_method_call_assertions.get(&id).cloned()
-                && let Some(mut narrowed) = artifacts.get_expression_type(&self.span()).cloned()
+                && let Some(narrowed) = artifacts.get_expression_type(&self.span()).cloned()
             {
-                // a clause is a disjunction (`in_array()`'s needle is one of the haystack's values): its type is the
-                // union of each alternative's narrowing, as `apply_method_call_assertions()` builds it
-                for clause in assertions.iter() {
-                    let mut alternatives = None;
-                    for assertion in clause {
-                        let candidate = assertion_reconciler::reconcile(
-                            context,
-                            assertion,
-                            Some(&narrowed),
-                            None,
-                            block_context.flags.inside_loop(),
-                            None,
-                            false,
-                            false,
-                        );
-                        alternatives =
-                            Some(add_optional_union_type(candidate, alternatives.as_ref(), context.codebase));
-                    }
-                    if let Some(alternatives) = alternatives {
-                        narrowed = alternatives;
-                    }
-                }
+                let narrowed = narrow_remembered_call(context, block_context, &assertions, narrowed);
                 // MutatingScope::isSpecifyExpressionTypeNoop(): specifying `is_dir()`, `is_file()` or `file_exists()`
                 // as `false` does nothing, so a later call is a `bool` again
                 let file_check = resolved_function.is_some_and(|name| {
@@ -410,7 +389,7 @@ where
 
     let mut encountered_invalid_targets = false;
     let mut targets = vec![];
-    for atomic in expression_type.types.as_ref() {
+    for atomic in split_array_callables(&expression_type.types).iter() {
         if atomic.is_never()
             || (atomic.is_null() && expression_type.ignore_nullable_issues())
             || (atomic.is_false() && expression_type.ignore_falsable_issues())

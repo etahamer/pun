@@ -7,6 +7,7 @@ pub mod fetch;
 pub mod fingerprint;
 pub mod install;
 pub mod installed;
+mod kept;
 pub mod lock;
 pub mod manifest_edit;
 pub mod paths;

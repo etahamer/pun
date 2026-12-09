@@ -388,6 +388,18 @@ impl Filters {
             f.cooldown = period.filter(|p| *p > 0 && block);
             f.ignore_cooldown = ignore_map(c.and_then(|c| c.get("ignore")))?;
         }
+        // `BaseCommand::createPolicyConfig`: `--no-blocking`/`--no-security-blocking` (Pun passes them on as these
+        // variables) turn off the blocking of every policy.
+        if env_bool(env, "COMPOSER_NO_BLOCKING")? == Some(true)
+            || env_bool(env, "COMPOSER_NO_SECURITY_BLOCKING")? == Some(true)
+        {
+            f.advisories = false;
+            f.abandoned = false;
+            f.cooldown = None;
+            for list in &mut f.lists {
+                list.block = false;
+            }
+        }
         Ok(f)
     }
 

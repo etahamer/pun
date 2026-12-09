@@ -326,6 +326,8 @@ pub struct Fetcher {
     cache: Option<PathBuf>,
     auth: Auth,
     secure_http: bool,
+    /// Where Pun keeps what it worked out from Composer's cached metadata, beside that cache, never in it.
+    parsed: Option<PathBuf>,
 }
 
 impl Fetcher {
@@ -347,7 +349,20 @@ impl Fetcher {
             cache,
             auth,
             secure_http,
+            parsed: None,
         }
+    }
+
+    /// Keeps what Pun works out from the metadata in Composer's cache under `dir` (in Pun's own cache), so a file
+    /// that comes back unchanged is not parsed again.
+    #[must_use]
+    pub fn with_parsed_cache(mut self, dir: Option<PathBuf>) -> Fetcher {
+        self.parsed = dir;
+        self
+    }
+
+    pub(crate) fn parsed_cache(&self) -> Option<&Path> {
+        self.parsed.as_deref()
     }
 
     pub fn archive(&self, package: &Map<String, Value>) -> Result<(Vec<u8>, bool)> {
@@ -373,11 +388,7 @@ impl Fetcher {
             .get("shasum")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let cached = (self.cache.as_ref()).map(|c| {
-            c.join("files")
-                .join(&name)
-                .join(format!("{}.{kind}", sha1(url.as_bytes())))
-        });
+        let cached = self.archive_path(&name, &url, kind);
         if let Some(path) = &cached
             && let Ok(bytes) = std::fs::read(path)
             && shasum.is_none_or(|s| s == sha1(&bytes))
@@ -414,6 +425,28 @@ impl Fetcher {
             let _ = store(path, &bytes);
         }
         Ok((bytes, false))
+    }
+
+    /// Where Composer's cache keeps the archive of `name` from `url`.
+    fn archive_path(&self, name: &str, url: &str, kind: &str) -> Option<PathBuf> {
+        (self.cache.as_ref()).map(|c| {
+            c.join("files")
+                .join(name)
+                .join(format!("{}.{kind}", sha1(url.as_bytes())))
+        })
+    }
+
+    /// The size of the archive `archive` would read from Composer's cache; `None` when it would download it.
+    pub fn cached_archive_size(&self, package: &Map<String, Value>) -> Option<u64> {
+        let name = package.get("name")?.as_str()?.to_ascii_lowercase();
+        let dist = package.get("dist")?.as_object()?;
+        let kind = dist.get("type").and_then(Value::as_str).unwrap_or("zip");
+        let url = dist_url(
+            dist.get("url")?.as_str()?,
+            dist.get("reference").and_then(Value::as_str),
+        );
+        let path = self.archive_path(&name, &url, kind)?;
+        Some(std::fs::metadata(path).ok()?.len())
     }
 
     pub fn cache_dir(&self) -> Option<&Path> {

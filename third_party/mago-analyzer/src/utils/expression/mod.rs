@@ -17,6 +17,7 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Construct;
@@ -48,8 +49,10 @@ pub mod array;
 pub mod variable;
 
 pub(crate) fn get_literal_array_key(expression: &Expression<'_>, artifacts: &AnalysisArtifacts) -> Option<ArrayKey> {
-    let key_type = artifacts.get_expression_type(expression)?;
+    get_array_key_from_type(artifacts.get_expression_type(expression)?)
+}
 
+fn get_array_key_from_type(key_type: &TUnion) -> Option<ArrayKey> {
     Some(if key_type.is_null() {
         ArrayKey::String(empty_word())
     } else if key_type.is_true() {
@@ -386,6 +389,7 @@ fn get_extended_expression_id<'ast, 'arena>(
             concat_word!(object.as_bytes(), b"->", method.as_bytes(), b"()")
         }
         Expression::Call(Call::Function(call)) => get_remembered_function_call_id(call, resolved_names, codebase?)?,
+        Expression::Call(Call::StaticMethod(call)) => get_remembered_static_method_call_id(call, resolved_names)?,
         Expression::Self_(_) => {
             if let Some(class_name) = this_class_name {
                 class_name
@@ -438,6 +442,27 @@ pub fn get_remembered_function_call_id<'arena>(
     }
     let arguments = remembered_arguments(&call.argument_list)?;
     Some(word(format!("{}{arguments}()", String::from_utf8_lossy(name).to_ascii_lowercase()).as_bytes()))
+}
+
+/// TypeSpecifier::callIsNotPure() remembers `Name::method()` as it remembers `$object->method()`: the id is the class as
+/// written (its resolved name, or `self`, `static` or `parent`), `::`, the method and its arguments' part. Whether the
+/// call is remembered at all, by its methods' side effects, is for the static call's analysis to decide.
+pub fn get_remembered_static_method_call_id<'arena>(
+    call: &StaticMethodCall<'arena>,
+    resolved_names: &ResolvedNames<'arena>,
+) -> Option<Word> {
+    let ClassLikeMemberSelector::Identifier(method) = &call.method else {
+        return None;
+    };
+    let class = match call.class {
+        Expression::Identifier(identifier) => word(resolved_names.get(identifier)),
+        Expression::Self_(_) => word(b"self"),
+        Expression::Static(_) => word(b"static"),
+        Expression::Parent(_) => word(b"parent"),
+        _ => return None,
+    };
+    let method = remembered_method_name(method.value, &call.argument_list)?;
+    Some(concat_word!(class.as_bytes(), b"::", method.as_bytes(), b"()"))
 }
 
 /// The arguments part of a remembered call's id, when all are positional literal strings or integers or plain
@@ -574,6 +599,18 @@ fn get_string_key_id(literal_string: &LiteralString<'_>) -> Word {
         return word(literal_string.raw);
     }
 
+    quote_key(value)
+}
+
+/// The id of a literal array key, spelled as `get_index_id` spells the same key written in code.
+pub(crate) fn get_array_key_id(key: ArrayKey) -> Word {
+    match key {
+        ArrayKey::String(value) => quote_key(value.as_bytes()),
+        key => key.id_word(),
+    }
+}
+
+fn quote_key(value: &[u8]) -> Word {
     let mut id = Vec::with_capacity(value.len() + 2);
     id.push(b'\'');
     for &byte in value {
@@ -638,8 +675,33 @@ pub fn get_index_id<'ast, 'arena>(
         Expression::UnaryPostfix(unary_postfix) => {
             return get_index_id(unary_postfix.operand, this_class_name, resolved_names, codebase);
         }
+        Expression::Access(Access::ClassConstant(access)) => {
+            match get_class_constant_key(access, this_class_name, resolved_names, codebase) {
+                Some(key) => get_array_key_id(key),
+                None => return get_expression_id(expression, this_class_name, resolved_names, codebase),
+            }
+        }
         _ => return get_expression_id(expression, this_class_name, resolved_names, codebase),
     })
+}
+
+fn get_class_constant_key(
+    access: &ClassConstantAccess<'_>,
+    this_class_name: Option<Word>,
+    resolved_names: &ResolvedNames<'_>,
+    codebase: Option<&CodebaseMetadata>,
+) -> Option<ArrayKey> {
+    let ClassLikeConstantSelector::Identifier(constant) = &access.constant else {
+        return None;
+    };
+
+    let class = match unwrap_expression(access.class) {
+        Expression::Self_(_) => this_class_name?,
+        Expression::Identifier(identifier) => word(resolved_names.get(&identifier)),
+        _ => return None,
+    };
+
+    get_array_key_from_type(codebase?.get_class_constant_type(class.as_bytes(), constant.value).as_deref()?)
 }
 
 pub fn get_function_like_id_from_call<'ast, 'arena>(

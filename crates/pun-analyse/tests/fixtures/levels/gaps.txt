@@ -577,7 +577,6 @@
 4 Classes/ImpossibleInstanceOfRuleTest::testBug3632
 4 Classes/ImpossibleInstanceOfRuleTest::testBug10353
 4 Classes/ImpossibleInstanceOfRuleTest::testNewIsAlwaysFinalClass
-4 Classes/ImpossibleInstanceOfRuleTest::testBug13975#0
 4 Classes/ImpossibleInstanceOfRuleTest::testInTrait
 # an-types: too-wide returns where Mago's types differ (is_subclass_of() narrowing a class-string, a $_GET element)
 4 Comparison/ImpossibleCheckTypeFunctionCallRuleTest::testBug8954
@@ -673,9 +672,6 @@
 # return.type of a generic built from a callback's array_map()/array_combine() (new in the 2.3.5 fixtures): PHPStan keeps
 # `non-empty-array<string>` through the callable template and adds the invariance tip, Pun infers non-empty-array
 3 Functions/ReturnTypeRuleTest::testBug11507
-# new in the 2.3.5 fixtures (possibly-impure-tip.php after PHPStan 2.3.2 dropped the @phpstan-impure tip, 04247a5dd):
-# Pun does not remember a static method call's result for a later comparison
-4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testRememberedPossiblyImpureValues
 # new in the 2.3.5 fixtures: a closure in an array shape argument takes its parameter type from the template the
 # shape's other value infers (`callable(T): void` with T = 1); Pun leaves the parameter mixed
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug15432
