@@ -1043,9 +1043,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mago-algebra"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d1a2540e2d373042a600dee00b69bda2b9f968372bbf78cceaa2376ee9dac73"
+checksum = "789344189a7741d3490bf9079599c8523499ca3f2bec9bf44a9d8b663c55d9fc"
 dependencies = [
  "foldhash",
  "indexmap",
@@ -1056,9 +1056,9 @@ dependencies = [
 
 [[package]]
 name = "mago-allocator"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "906ba8c14b843ca92e70532412febae26a7cbe92103e09cd5635404f132e1baa"
+checksum = "c1e57cbbb54b5946765e464bfd181c0921214ac792849d733b7efdc16a9a1540"
 dependencies = [
  "allocator-api2",
  "blink-alloc",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "mago-analyzer"
-version = "1.62.0"
+version = "1.65.1"
 dependencies = [
  "diffy",
  "foldhash",
@@ -1098,13 +1098,13 @@ dependencies = [
 
 [[package]]
 name = "mago-bytes"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddcf09f23c9ba798e6719977f0895199d0effa8eff4e9a28f942983da64cb579"
+checksum = "353ef0a8d00680a198ed799df18baa46cc71feb794ab63fb35867bfc01975f8b"
 
 [[package]]
 name = "mago-codex"
-version = "1.62.0"
+version = "1.65.1"
 dependencies = [
  "foldhash",
  "indexmap",
@@ -1133,9 +1133,9 @@ dependencies = [
 
 [[package]]
 name = "mago-collector"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73e5ba3bb053630af44edc95467253437ab0e678475f90014fc943b35df5eba0"
+checksum = "0e001afecafe69fab21b222304658707fc27338fc6009044b7a835341e7309a7"
 dependencies = [
  "foldhash",
  "mago-allocator",
@@ -1149,9 +1149,9 @@ dependencies = [
 
 [[package]]
 name = "mago-database"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4beeb7cc32d1f2488bad45ddde94e675fda581ea4ac7b1df01d0ddf3618a583f"
+checksum = "e32680eb34e163736277d37f95c45af0c18a73d8517aedec7cba5b1b18a2fb11"
 dependencies = [
  "foldhash",
  "glob",
@@ -1167,9 +1167,9 @@ dependencies = [
 
 [[package]]
 name = "mago-extension"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b08cabd3ba165be502b6e234d8f341680ba5dedccf95a6f5ba26cc8e1cf2030a"
+checksum = "4d4acdfc6b0a19547a547bf554bcc505f0ae18ea810d47a3652046e507e2b97a"
 dependencies = [
  "foldhash",
  "mago-names",
@@ -1182,9 +1182,9 @@ dependencies = [
 
 [[package]]
 name = "mago-fingerprint"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "350db76f9e4fc0129018096ef850b07696c688af7b9a07ef81ad22a9b66fdeae"
+checksum = "cd1e994d1944f97807478bf21636f383e9453ff9b7a1a38f4d96b00d8aea39b7"
 dependencies = [
  "foldhash",
  "mago-names",
@@ -1195,9 +1195,9 @@ dependencies = [
 
 [[package]]
 name = "mago-names"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4b313117852c85f002dcdf0cd9645f95720fb90b2470ecea8125114df39ea20"
+checksum = "101e0b50c0a659c9971c1dc6807f678dc8be6322b4f003d35e44bbc21cd02b15"
 dependencies = [
  "foldhash",
  "mago-allocator",
@@ -1210,9 +1210,9 @@ dependencies = [
 
 [[package]]
 name = "mago-php-version"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c68e87807c567b99927a2e0e38b1fa93f69241cc1cbc6a1e7bd5278434a916d"
+checksum = "dbc3475b6f3f560d4fcf872319549fbbef39ddb9429ecae5631864959654ee40"
 dependencies = [
  "schemars",
  "serde",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "mago-phpdoc-syntax"
-version = "1.62.0"
+version = "1.65.1"
 dependencies = [
  "mago-allocator",
  "mago-database",
@@ -1234,9 +1234,9 @@ dependencies = [
 
 [[package]]
 name = "mago-prelude"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f9881f9498e41c33c4bf00ab099ae6416942efecb455f619c50d5c82144b4f6"
+checksum = "2b72e0535e4e87c3a9affebeb104e085cf626a461d33937c3f77dfbe5b1a66f2"
 dependencies = [
  "bincode",
  "mago-allocator",
@@ -1252,9 +1252,9 @@ dependencies = [
 
 [[package]]
 name = "mago-reporting"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca8a6676f00014b26fa61d2d460fbfe49fe6311722678272eda4a866a3c9f0a3"
+checksum = "5228aaa2f68105e89a98b16f022e502b757f8bb9cea01698fba66f808bfbfc0b"
 dependencies = [
  "ariadne",
  "blake3",
@@ -1278,9 +1278,9 @@ dependencies = [
 
 [[package]]
 name = "mago-span"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d54d737bf46a31ba755306d0c6b91659ab953b9642673c2286fbd0b59bd39b45"
+checksum = "7b2a9557f883238642a7af6b248fe412352e7e172616597ec7b052caddc7329d"
 dependencies = [
  "mago-database",
  "serde",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "mago-syntax"
-version = "1.62.0"
+version = "1.65.1"
 dependencies = [
  "mago-allocator",
  "mago-database",
@@ -1304,9 +1304,9 @@ dependencies = [
 
 [[package]]
 name = "mago-syntax-core"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12d628de6c9939cccb6fedc206498c5221c81dd4fa322676b51b83df6bffbd02"
+checksum = "c8af8e631bfd92be7eda74bddfdfcc18ca50c8bd2a93eaa552b0ed955c374672"
 dependencies = [
  "mago-allocator",
  "mago-database",
@@ -1317,18 +1317,18 @@ dependencies = [
 
 [[package]]
 name = "mago-text-edit"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d509599a718c9b94f0bc071cb5106be8763ce4730d4885f4eafce1b77f1a398a"
+checksum = "04aed40943a7a9296cf5fa2d635b7fb09403aff67458b1f69a868c6695ec79c2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mago-word"
-version = "1.62.0"
+version = "1.65.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "078ca684b9359b0312ab2ef9cba283e9d04457f9771747ee7704912c9e405c33"
+checksum = "375374a387ee8052a08ea7d4e4b27c7f48aa731d1cc15da4d73e76cf5786113b"
 dependencies = [
  "foldhash",
  "itoa",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "punphp"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "agent-detector",
  "anyhow",
@@ -2090,6 +2090,7 @@ dependencies = [
  "clap",
  "dialoguer",
  "flate2",
+ "libc",
  "libmimalloc-sys",
  "mago-database",
  "md-5",
@@ -2118,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-analyse"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "bincode",
  "bitflags 2.13.2",
@@ -2155,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-blade"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "oxc_allocator",
  "oxc_formatter",
@@ -2169,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-config"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "punphp-phpstan",
@@ -2181,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-extension"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "punphp-config",
  "punphp-fixers",
@@ -2191,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-fixers"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "foldhash",
@@ -2208,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-format"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "memchr",
@@ -2220,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-harness"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "anyhow",
  "clap",
@@ -2232,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-lint"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "mago-allocator",
  "mago-analyzer",
@@ -2259,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-packages"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "flate2",
  "indexmap",
@@ -2279,7 +2280,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-phpstan"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "indexmap",
  "pcre2",
@@ -2290,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "punphp-tokens"
-version = "0.4.7"
+version = "0.4.8"
 dependencies = [
  "foldhash",
  "libc",

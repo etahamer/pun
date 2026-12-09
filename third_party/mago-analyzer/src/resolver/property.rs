@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use mago_allocator::Arena;
 use mago_bytes::BytesDisplay;
 use mago_bytes::trim_start_byte;
+use mago_codex::context::ScopeContext;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -50,6 +51,7 @@ use crate::error::AnalysisError;
 use crate::external::PropertyAccessKind;
 use crate::resolver::class_name::report_non_existent_class_like;
 use crate::resolver::method::collect_mixin_types;
+use crate::resolver::method::has_incomplete_hierarchy;
 use crate::resolver::selector::resolve_member_selector;
 use crate::utils::names::display_class_like_name;
 use crate::utils::template::get_template_types_for_class_member;
@@ -344,10 +346,10 @@ where
                     let mut property_type = value.1.clone();
 
                     if is_optional {
-                        if !block_context.flags.inside_isset() {
+                        if !for_assignment && !block_context.flags.inside_isset() {
                             report_possibly_non_existent_property(
                                 context,
-                                &object_type,
+                                object_type.get_id(),
                                 *prop_name,
                                 property_selector.span(),
                                 object_expression.span(),
@@ -701,10 +703,13 @@ impl DeclaredProperty<'_> {
     /// `@property` on a subclass), the annotation's type; otherwise the declared type, or
     /// `mixed` when untyped.  A conflicting (non-narrowing) annotation type is ignored.
     pub(crate) fn declared_type(&self, codebase: &CodebaseMetadata) -> TUnion {
-        self.declared_type_borrowed(codebase).into_owned()
+        let (declared_type, from_docblock) = self.declared_type_impl(codebase, false);
+
+        declared_type.into_owned().with_from_docblock(from_docblock)
     }
 
-    pub(crate) fn declared_type_borrowed(&self, codebase: &CodebaseMetadata) -> Cow<'_, TUnion> {
+    /// [`Self::declared_type`] without cloning, and whether a docblock declared it.
+    pub(crate) fn declared_type_borrowed(&self, codebase: &CodebaseMetadata) -> (Cow<'_, TUnion>, bool) {
         self.declared_type_impl(codebase, false)
     }
 
@@ -712,12 +717,12 @@ impl DeclaredProperty<'_> {
     /// `@property-write` type when the declaration splits read and write types, otherwise the
     /// same type [`Self::declared_type`] returns.
     pub(crate) fn declared_write_type(&self, codebase: &CodebaseMetadata) -> TUnion {
-        self.declared_type_impl(codebase, true).into_owned()
+        self.declared_type_impl(codebase, true).0.into_owned()
     }
 
     /// [`Self::declared_write_type`] when `for_assignment`, otherwise [`Self::declared_type`].
     pub(crate) fn declared_type_for(&self, codebase: &CodebaseMetadata, for_assignment: bool) -> TUnion {
-        self.declared_type_impl(codebase, for_assignment).into_owned()
+        self.declared_type_impl(codebase, for_assignment).0.into_owned()
     }
 
     /// The declared type as `class` sees it: PHPStan compares a subclass's `@property` with the parent's property type
@@ -740,7 +745,7 @@ impl DeclaredProperty<'_> {
         Cow::Owned(inferred_type_replacer::replace(ty, &TemplateResult::new(IndexMap::default(), lower_bounds), codebase))
     }
 
-    fn declared_type_impl(&self, codebase: &CodebaseMetadata, for_write: bool) -> Cow<'_, TUnion> {
+    fn declared_type_impl(&self, codebase: &CodebaseMetadata, for_write: bool) -> (Cow<'_, TUnion>, bool) {
         fn annotation_type_metadata(annotation: &PropertyMetadata, for_write: bool) -> Option<&TypeMetadata> {
             if for_write { annotation.get_write_type_metadata() } else { annotation.type_metadata.as_ref() }
         }
@@ -766,11 +771,17 @@ impl DeclaredProperty<'_> {
             };
 
             if narrows {
-                return Cow::Borrowed(annotation_type);
+                return (Cow::Borrowed(annotation_type), true);
             }
         }
 
-        decide_property_type(codebase, annotation_type_metadata(self.property, for_write), self.property, self.declaring_class.name)
+        let docblock = annotation_type_metadata(self.property, for_write);
+        let declared = decide_property_type(codebase, docblock, self.property, self.declaring_class.name);
+        // the type is from the docblock when the docblock governs and says more than the native declaration
+        let from_docblock = docblock.is_some_and(|metadata| metadata.from_docblock)
+            && self.property.type_declaration_metadata.as_ref().is_none_or(|native| native.type_union != *declared);
+
+        (declared, from_docblock)
     }
 }
 
@@ -1083,6 +1094,7 @@ where
                 if check_deprecation && !block_context.is_enclosing_scope_deprecated() {
                     report_deprecated_property(
                         context,
+                        &block_context.scope,
                         required_resolution.declaring_class,
                         prop_meta,
                         selector.span(),
@@ -1118,6 +1130,7 @@ where
                 if check_deprecation && !block_context.is_enclosing_scope_deprecated() {
                     report_deprecated_property(
                         context,
+                        &block_context.scope,
                         resolution.declaring_class,
                         resolution.property,
                         selector.span(),
@@ -1250,9 +1263,31 @@ where
             });
         }
 
-        if class_metadata.has_incomplete_hierarchy() {
+        if has_incomplete_hierarchy(context.codebase, object) {
             result.has_ambiguous_path = true;
             return None;
+        }
+
+        if class_metadata.flags.allows_dynamic_properties() {
+            if !for_assignment && !block_context.flags.inside_isset() {
+                report_possibly_non_existent_property(
+                    context,
+                    object.get_id(),
+                    prop_name,
+                    selector.span(),
+                    object_expr.span(),
+                );
+            }
+
+            return Some(ResolvedProperty {
+                lookup_class: None,
+                property_span: None,
+                property_name: prop_name,
+                declaring_class_id: None,
+                property_type: get_mixed(),
+                is_magic: false,
+                read_type: None,
+            });
         }
 
         result.has_invalid_path = true;
@@ -1275,7 +1310,13 @@ where
     let declaring_class_id = declaring_class_metadata.name;
 
     if check_deprecation && !block_context.is_enclosing_scope_deprecated() {
-        report_deprecated_property(context, declaring_class_metadata, property_metadata, selector.span());
+        report_deprecated_property(
+            context,
+            &block_context.scope,
+            declaring_class_metadata,
+            property_metadata,
+            selector.span(),
+        );
     }
 
     let property_display_name = format!("{}::{}", declaring_class_metadata.original_name, prop_name);
@@ -1424,13 +1465,17 @@ where
 
 pub(crate) fn report_deprecated_property<A>(
     context: &mut Context<'_, '_, A>,
+    scope: &ScopeContext<'_>,
     class_metadata: &ClassLikeMetadata,
     property_metadata: &PropertyMetadata,
     span: Span,
 ) where
     A: Arena,
 {
-    if !property_metadata.flags.is_deprecated() {
+    if !property_metadata.flags.is_deprecated()
+        || scope.get_property_hook().is_some_and(|(hooked_property, _)| hooked_property == property_metadata.name.0)
+            && scope.get_class_like_name().is_some_and(|class_name| class_name == class_metadata.name)
+    {
         return;
     }
 
@@ -1829,7 +1874,7 @@ fn report_ambiguous_access<A>(
 
 fn report_possibly_non_existent_property<A>(
     context: &mut Context<'_, '_, A>,
-    object_type: &TUnion,
+    object_id: Word,
     prop_name: Word,
     selector_span: Span,
     object_span: Span,
@@ -1838,11 +1883,9 @@ fn report_possibly_non_existent_property<A>(
 {
     context.collector.report_with_code(
         IssueCode::PossiblyNonExistentProperty,
-        Issue::error(format!("Property `{prop_name}` might not exist on object `{}`.", object_type.get_id()))
+        Issue::error(format!("Property `{prop_name}` might not exist on object `{object_id}`."))
             .with_annotation(Annotation::primary(selector_span).with_message("Property might not exist here"))
-            .with_annotation(
-                Annotation::secondary(object_span).with_message(format!("On instance of `{}`", object_type.get_id())),
-            )
+            .with_annotation(Annotation::secondary(object_span).with_message(format!("On instance of `{object_id}`")))
             .with_note(
                 "If this property does not exist at runtime, PHP will raise a warning and the expression will evaluate to `null`.",
             )
@@ -2176,7 +2219,13 @@ where
                 };
 
                 if check_deprecation {
-                    report_deprecated_property(context, resolution.declaring_class, resolution.property, selector_span);
+                    report_deprecated_property(
+                        context,
+                        &block_context.scope,
+                        resolution.declaring_class,
+                        resolution.property,
+                        selector_span,
+                    );
                 }
 
                 let is_visible = if for_assignment {

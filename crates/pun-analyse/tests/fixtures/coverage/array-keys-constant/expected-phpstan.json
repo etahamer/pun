@@ -1,0 +1,47 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "keys.php",
+   "line": 15,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{'a', 'b', 'c'}",
+   "tip": null
+  },
+  {
+   "file": "keys.php",
+   "line": 16,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{0, 1, 2}",
+   "tip": null
+  },
+  {
+   "file": "keys.php",
+   "line": 17,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: list<'a'|'b'|'c'>",
+   "tip": null
+  },
+  {
+   "file": "keys.php",
+   "line": 18,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{0: 'x', 1?: 'y'}",
+   "tip": null
+  },
+  {
+   "file": "keys.php",
+   "line": 19,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: list<string>",
+   "tip": null
+  },
+  {
+   "file": "keys.php",
+   "line": 20,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{}",
+   "tip": null
+  }
+ ]
+}

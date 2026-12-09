@@ -423,10 +423,21 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
         else {
             continue;
         };
-        let [TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array))] =
-            declared.type_union.types.as_ref()
-        else {
-            continue;
+        // A plain `array`, or `array|false` (`dns_get_record()`, `file()`), takes PHPStan's arrays, with the same
+        // `false` when the stub has it.
+        let (array, falsable) = match declared.type_union.types.as_ref() {
+            [TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array))] => {
+                (array, false)
+            }
+            [
+                TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array)),
+                other,
+            ]
+            | [
+                other,
+                TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array)),
+            ] if other.is_false() => (array, true),
+            _ => continue,
         };
         if array.known_items.is_some()
             || array.non_empty
@@ -445,7 +456,12 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
             continue;
         };
         if let Some(reflected) = crate::larastan::config::type_from_text(variant.ret.as_bytes())
-            .filter(|t| t.types.iter().all(TAtomic::is_array))
+            .filter(|t| {
+                t.types
+                    .iter()
+                    .all(|atomic| atomic.is_array() || (falsable && atomic.is_false()))
+                    && t.types.iter().any(TAtomic::is_false) == falsable
+            })
         {
             let span = declared.span;
             function.return_type_metadata = Some(TypeMetadata::new(reflected, span));
@@ -537,6 +553,32 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
                 TUnion::from_vec(vec![list, get_false().types[0].clone()]),
                 span,
             ));
+        }
+    }
+    // Mago's stubs give `RecursiveIteratorIterator` the key and value types of the iterator it wraps, which for a
+    // `RecursiveDirectoryIterator` are `string` and `SplFileInfo|string` whatever its flags. PHPStan's
+    // stubs/iterable.stub declares it with one template, the wrapped iterator, and no `Traversable` types, so its
+    // keys and values are `mixed`, from `foreach` and from `key()` and `current()` alike (#269).
+    if let Some(class) = (metadata.class_likes.values_mut()).find(|k| {
+        k.name
+            .as_bytes()
+            .eq_ignore_ascii_case(b"RecursiveIteratorIterator")
+    }) {
+        let offsets = class.template_extended_offsets.values_mut().flatten();
+        let parameters =
+            (class.template_extended_parameters.values_mut()).flat_map(|p| p.values_mut());
+        for t in offsets.chain(parameters) {
+            *t = mago_codex::ttype::get_explicit_mixed();
+        }
+    }
+    for ((class, name), method) in &mut metadata.function_likes {
+        if class
+            .as_bytes()
+            .eq_ignore_ascii_case(b"RecursiveIteratorIterator")
+            && (name.as_bytes().eq_ignore_ascii_case(b"key")
+                || name.as_bytes().eq_ignore_ascii_case(b"current"))
+        {
+            method.return_type_metadata = None;
         }
     }
     // Mago's stubs key the rows of `mysqli_result::fetch_assoc()` and `fetch_all()` (and their functions) by

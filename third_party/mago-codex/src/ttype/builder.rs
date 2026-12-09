@@ -386,14 +386,18 @@ pub fn get_union_from_type(
             return Err(TypeError::UnsupportedType(ttype.to_string(), ttype.span()));
         }
         Type::MemberReference(member_reference) => {
-            let class_like_name = get_reference_class_name(
-                &member_reference.kind,
-                scope,
-                classname,
-                ttype,
-                member_reference.span(),
-                false,
-            )?;
+            let class_like_name = if matches!(member_reference.kind, ReferenceKind::Static(_)) && classname.is_some() {
+                word("static")
+            } else {
+                get_reference_class_name(
+                    &member_reference.kind,
+                    scope,
+                    classname,
+                    ttype,
+                    member_reference.span(),
+                    false,
+                )?
+            };
 
             let member_selector = match member_reference.member {
                 MemberReferenceSelector::Wildcard(_) => TReferenceMemberSelector::Wildcard,
@@ -609,17 +613,14 @@ pub fn get_union_from_type(
         Type::NonZeroInt(_) => get_non_zero_int(),
         Type::TrailingPipe(trailing) => get_union_from_type(trailing.inner, scope, type_context, classname)?,
         Type::IntRange(range) => {
-            let min = match range.min {
-                IntOrKeyword::NegativeInt { int, .. } => Some(i64::try_from(-(int.value as i128)).unwrap_or(i64::MIN)),
-                IntOrKeyword::Int(literal_int_type) => Some(literal_int_type.value as i64),
+            let bound = |value: &IntOrKeyword| match value {
+                IntOrKeyword::NegativeInt { int, .. } => i64::try_from(-i128::from(int.value)).ok(),
+                IntOrKeyword::Int(literal_int_type) => i64::try_from(literal_int_type.value).ok(),
                 IntOrKeyword::Keyword(_) => None,
             };
 
-            let max = match range.max {
-                IntOrKeyword::NegativeInt { int, .. } => Some(i64::try_from(-(int.value as i128)).unwrap_or(i64::MIN)),
-                IntOrKeyword::Int(literal_int_type) => Some(literal_int_type.value as i64),
-                IntOrKeyword::Keyword(_) => None,
-            };
+            let min = bound(&range.min);
+            let max = bound(&range.max);
 
             if let (Some(min_value), Some(max_value)) = (min, max)
                 && min_value > max_value
@@ -1058,23 +1059,22 @@ fn get_shape_from_type(
 
         keyed_array.parameters = match &shape.additional_fields {
             Some(additional_fields) => Some(match &additional_fields.parameters {
-                // TypeNodeResolver leaves a single unsealed parameter in the value slot.
-                Some(parameters) if parameters.entries.len() == 1 => (
-                    Arc::new(get_arraykey()),
-                    Arc::new(get_union_from_type(&parameters.entries[0].inner, scope, type_context, classname)?),
-                ),
-                Some(parameters) => (
-                    Arc::new(if let Some(k) = parameters.entries.first().map(|g| &g.inner) {
-                        get_union_from_type(k, scope, type_context, classname)?
-                    } else {
-                        get_mixed()
-                    }),
-                    Arc::new(if let Some(v) = parameters.entries.get(1).map(|g| &g.inner) {
-                        get_union_from_type(v, scope, type_context, classname)?
-                    } else {
-                        get_mixed()
-                    }),
-                ),
+                Some(parameters) => match (parameters.entries.first(), parameters.entries.get(1)) {
+                    (Some(value), None) => (
+                        Arc::new(get_arraykey()),
+                        Arc::new(get_union_from_type(&value.inner, scope, type_context, classname)?),
+                    ),
+                    (key, value) => (
+                        Arc::new(match key {
+                            Some(key) => get_union_from_type(&key.inner, scope, type_context, classname)?,
+                            None => get_mixed(),
+                        }),
+                        Arc::new(match value {
+                            Some(value) => get_union_from_type(&value.inner, scope, type_context, classname)?,
+                            None => get_mixed(),
+                        }),
+                    ),
+                },
                 None => (Arc::new(get_arraykey()), Arc::new(get_mixed())),
             }),
             None => None,
@@ -1219,7 +1219,15 @@ fn get_reference_from_kind(
                 }
             }
 
-            let (fq_reference_name, _) = scope.resolve_word(NameKind::Default, reference_name);
+            let (fq_reference_name, imported) = scope.resolve_word(NameKind::Default, reference_name);
+            if !imported
+                && generics.is_none()
+                && let Some(constant_name) = scope.resolve_alias(NameKind::Constant, reference_name)
+            {
+                return Ok(TAtomic::Reference(TReference::Global {
+                    selector: TGlobalReferenceSelector::Identifier(ascii_lowercase_constant_name_word(&constant_name)),
+                }));
+            }
 
             // `Closure` -> `Closure(mixed...): mixed`, the native hint's TCallableSignature::mixed(true)
             if generics.is_none() && fq_reference_name.as_bytes().eq_ignore_ascii_case(b"Closure") {

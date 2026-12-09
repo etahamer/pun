@@ -261,7 +261,7 @@ To run without a file, pass `--preset <name>` (`laravel`, `psr12`, or `empty`) o
 | `PUN_IGNORE_PHP_CONSTRAINT` | Runs on a project whose `require.php` allows PHP below 8.3. Unsupported: results on older syntax are unchecked |
 | `PUN_PROFILE` | Prints the time of each stage on stderr |
 | `PUN_NO_CACHE=1` | Turns off the [result cache](/docs/commands/format#what-happens), like `--no-cache` |
-| `PUN_CACHE_DIR` | Cache for the [result cache](/docs/commands/format#what-happens), Blade's Prettier workers, [`pun x`](/docs/commands/x#options) installs, and the [package store](/docs/commands/install#what-happens) |
+| `PUN_CACHE_DIR` | Cache for the [result cache](/docs/commands/format#what-happens), Blade's Prettier workers, [`pun x`](/docs/commands/x#options) installs, the [package store](/docs/commands/install#what-happens), and what the package commands work out from Composer's cache (Composer's own files are not changed) |
 | `PUN_LINK_MODE` | How [`pun install`](/docs/commands/install#what-happens) links packages from the store: `hardlink` (default), `clone`, or `copy` |
 | `PUN_REQUIRE_ATTESTATION=1` | [`pun self-update`](/docs/commands/self-update) and the [Composer package](/docs/installation#composer)'s first download fail when they cannot check the build attestation |
 | `COMPOSER_HOME`, `COMPOSER_CACHE_DIR` | Composer's home and download cache, shared with the [package commands](/docs/commands/install) |

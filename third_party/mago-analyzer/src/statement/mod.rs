@@ -42,6 +42,7 @@ use crate::plugin::HookAction;
 use crate::plugin::context::HookContext;
 use crate::utils::docblock::populate_docblock_variables;
 use crate::utils::docblock::populate_docblock_variables_excluding;
+use crate::utils::docblock::populate_docblock_variables_keeping;
 use crate::utils::expression::expression_has_observable_side_effect;
 use crate::utils::expression::get_block_expression_id;
 use crate::utils::expression::get_function_like_id_from_call;
@@ -108,13 +109,30 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
                     block_context,
                     artifacts,
                     true, // override existing for non-target variables
-                    Some(target_var),
+                    &[target_var],
                     true,
                 );
-            } else {
-                let override_existing = !matches!(self, Statement::Foreach(_));
+            } else if let Statement::Expression(ExpressionStatement {
+                expression: Expression::Assignment(assignment),
+                ..
+            }) = self
+                && matches!(assignment.lhs, Expression::Array(_) | Expression::LegacyArray(_) | Expression::List(_))
+            {
+                let targets = Node::Expression(assignment.lhs).filter_map(|node| match node {
+                    Node::DirectVariable(variable) => Some(word(variable.name)),
+                    _ => None,
+                });
 
-                populate_docblock_variables(context, block_context, artifacts, override_existing);
+                populate_docblock_variables_excluding(context, block_context, artifacts, true, &targets, false);
+            } else if let Statement::Foreach(foreach) = self {
+                let loop_variables = Node::ForeachTarget(&foreach.target).filter_map(|node| match node {
+                    Node::DirectVariable(variable) => Some(word(variable.name)),
+                    _ => None,
+                });
+
+                populate_docblock_variables_keeping(context, block_context, artifacts, &loop_variables);
+            } else {
+                populate_docblock_variables(context, block_context, artifacts, true);
             }
         }
 

@@ -1,0 +1,43 @@
+{
+    "test": "Type/PunModelStaticMethodsTest",
+    "configs": [
+        "tests/Type/data/config-with-migrations.neon"
+    ],
+    "cases": [
+        {
+            "file": "tests/Type/data/pun-model-static-methods.php",
+            "declares": [
+                "punmodelstaticmethods\\articlebuilder",
+                "punmodelstaticmethods\\article",
+                "punmodelstaticmethods\\calls"
+            ],
+            "asserts": [],
+            "errors": [
+                {
+                    "line": 44,
+                    "identifier": "staticMethod.notFound",
+                    "message": "Call to an undefined static method PunModelStaticMethods\\Article::publishd().",
+                    "tip": null
+                },
+                {
+                    "line": 45,
+                    "identifier": "staticMethod.notFound",
+                    "message": "Call to an undefined static method PunModelStaticMethods\\Article::popularr().",
+                    "tip": null
+                },
+                {
+                    "line": 46,
+                    "identifier": "staticMethod.notFound",
+                    "message": "Call to an undefined static method PunModelStaticMethods\\Article::drafts().",
+                    "tip": null
+                },
+                {
+                    "line": 47,
+                    "identifier": "staticMethod.notFound",
+                    "message": "Call to an undefined static method PunModelStaticMethods\\Article::doesNotExist().",
+                    "tip": null
+                }
+            ]
+        }
+    ]
+}

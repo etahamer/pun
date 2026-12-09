@@ -94,7 +94,7 @@ fn check(
         c.report(at, "return.never", message, None);
         return;
     }
-    let mut ret = to_argument(ret);
+    let mut ret = declared::with_classes(c, || to_argument(ret));
     if generator {
         let Some(r) = generator_return(&ret) else {
             return;
@@ -222,7 +222,7 @@ pub(in super::super) fn method(c: &mut Checker, m: &Method) {
     }
     let ret =
         if context.flags.is_final() || context.name.as_bytes().starts_with(b"{anonymous-class:") {
-            static_to_object(&ret)
+            declared::with_classes(c, || static_to_object(&ret))
         } else {
             ret
         };

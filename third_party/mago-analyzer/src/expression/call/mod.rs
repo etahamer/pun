@@ -2,6 +2,7 @@ use mago_allocator::Arena;
 use std::sync::Arc;
 
 use mago_algebra::assertion_set::AssertionSet;
+use mago_algebra::assertion_set::or_assertion_sets;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::TType;
@@ -132,6 +133,21 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Call<'arena> {
     }
 }
 
+fn or_assertion_maps(merged: Option<WordMap<AssertionSet>>, next: WordMap<AssertionSet>) -> WordMap<AssertionSet> {
+    let Some(mut merged) = merged else {
+        return next;
+    };
+
+    merged.retain(|variable, _| next.contains_key(variable));
+    for (variable, assertions) in next {
+        if let Some(merged_assertions) = merged.get_mut(&variable) {
+            *merged_assertions = or_assertion_sets(std::mem::take(merged_assertions), assertions);
+        }
+    }
+
+    merged
+}
+
 fn analyze_invocation_targets<'ctx, 'ast, 'arena, A>(
     context: &mut Context<'ctx, 'arena, A>,
     block_context: &mut BlockContext<'ctx>,
@@ -196,6 +212,7 @@ where
 
     let mut resulting_type = None;
     let mut all_targets_non_nullable_return = !invocation_targets.is_empty();
+    let multiple_targets = invocation_targets.len() > 1;
     let mut always_terminates = !invocation_targets.is_empty()
         && !encountered_mixed_targets
         && !should_add_null
@@ -334,15 +351,25 @@ where
 
         always_terminates &= return_type.always_terminates;
         all_targets_non_nullable_return &= !has_explicit_null_return(&return_type.ty);
+        let target_never_returns = return_type.ty.is_never();
         resulting_type = Some(add_optional_union_type(return_type.ty, resulting_type.as_ref(), context.codebase));
 
-        completed_invocations.push((invocation, template_result, argument_types));
+        completed_invocations.push((invocation, template_result, argument_types, target_never_returns));
     }
 
     // ArgumentsHandler owns one writeback acceptor, not one OUT write per
     // possible semantic return target. Dynamic method names have no acceptor.
     evaluated_arguments.apply_writeback(context, block_context, artifacts, invocation_arguments, call_span)?;
-    for (invocation, template_result, argument_types) in completed_invocations {
+    // A call on several targets asserts only what every returning target asserts.
+    let assertion_range = (call_span.start.offset, call_span.end.offset);
+    if multiple_targets {
+        artifacts.if_true_assertions.remove(&assertion_range);
+        artifacts.if_false_assertions.remove(&assertion_range);
+    }
+
+    let mut merged_if_true_assertions: Option<WordMap<AssertionSet>> = None;
+    let mut merged_if_false_assertions: Option<WordMap<AssertionSet>> = None;
+    for (invocation, template_result, argument_types, target_never_returns) in completed_invocations {
         post_invocation_metadata(
             context,
             block_context,
@@ -353,6 +380,25 @@ where
             &argument_types,
             true,
         )?;
+
+        if multiple_targets {
+            let if_true_assertions = artifacts.if_true_assertions.remove(&assertion_range).unwrap_or_default();
+            let if_false_assertions = artifacts.if_false_assertions.remove(&assertion_range).unwrap_or_default();
+            if target_never_returns {
+                continue;
+            }
+
+            merged_if_true_assertions = Some(or_assertion_maps(merged_if_true_assertions, if_true_assertions));
+            merged_if_false_assertions = Some(or_assertion_maps(merged_if_false_assertions, if_false_assertions));
+        }
+    }
+
+    if let Some(assertions) = merged_if_true_assertions.filter(|assertions| !assertions.is_empty()) {
+        artifacts.if_true_assertions.insert(assertion_range, assertions);
+    }
+
+    if let Some(assertions) = merged_if_false_assertions.filter(|assertions| !assertions.is_empty()) {
+        artifacts.if_false_assertions.insert(assertion_range, assertions);
     }
 
     let resulting_type = if let Some(resulting_type) = resulting_type {
@@ -412,6 +458,39 @@ where
     Ok(())
 }
 
+/// The type of a remembered call, narrowed by the assertions an earlier condition on the same call made. A clause is a
+/// disjunction (`in_array()`'s needle is one of the haystack's values): its type is the union of each alternative's.
+pub(crate) fn narrow_remembered_call<A>(
+    context: &mut Context<'_, '_, A>,
+    block_context: &BlockContext<'_>,
+    assertions: &AssertionSet,
+    mut narrowed: TUnion,
+) -> TUnion
+where
+    A: Arena,
+{
+    for clause in assertions {
+        let mut alternatives = None;
+        for assertion in clause {
+            let candidate = assertion_reconciler::reconcile(
+                context,
+                assertion,
+                Some(&narrowed),
+                None,
+                block_context.flags.inside_loop(),
+                None,
+                false,
+                false,
+            );
+            alternatives = Some(add_optional_union_type(candidate, alternatives.as_ref(), context.codebase));
+        }
+        if let Some(alternatives) = alternatives {
+            narrowed = alternatives;
+        }
+    }
+    narrowed
+}
+
 /// Applies active method call assertions to narrow the return type.
 ///
 /// When inside a conditional like `if ($obj->isValid())` where `isValid` has method call
@@ -445,37 +524,13 @@ where
 
     let method_call_key = concat_word!(this_var, "->", method, "()");
 
-    let mut apply_assertions = |assertions: &AssertionSet| {
-        for clause in assertions {
-            let mut narrowed_type = None;
-            for assertion in clause {
-                let candidate = assertion_reconciler::reconcile(
-                    context,
-                    assertion,
-                    Some(&return_type),
-                    None,
-                    block_context.flags.inside_loop(),
-                    None,
-                    false,
-                    false,
-                );
-
-                narrowed_type = Some(add_optional_union_type(candidate, narrowed_type.as_ref(), context.codebase));
-            }
-
-            if let Some(narrowed_type) = narrowed_type {
-                return_type = narrowed_type;
-            }
-        }
-    };
-
     if method_is_stable && let Some(assertions) = block_context.stable_method_call_assertions.get(&method_call_key) {
-        apply_assertions(assertions);
+        return_type = narrow_remembered_call(context, block_context, assertions, return_type);
         applied.push(assertions.clone());
     }
 
     if let Some(assertions) = block_context.active_method_call_assertions.get(&method_call_key) {
-        apply_assertions(assertions);
+        return_type = narrow_remembered_call(context, block_context, assertions, return_type);
         applied.push(assertions.clone());
     }
 

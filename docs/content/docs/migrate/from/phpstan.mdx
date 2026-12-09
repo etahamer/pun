@@ -31,6 +31,7 @@ Run `pun migrate --from phpstan`. It follows the config's includes. That covers 
 | Baselines | Not copied. Run `pun analyse --generate-baseline`, and `pun lint --generate-baseline` for the checks that became lint rules. |
 | `bleedingEdge.neon` include | `[analyse] bleeding-edge = true`, and an `"on"` line for each rule it turns on |
 | `phpVersion: 80400`, or `{min, max}` | `[php] version = "8.4"`, from `min`. A different `max` is reported and skipped |
+| A shared config in a `vendor/` package that holds only `includes` and `parameters`, such as a coding-standard package's | Read as your own config: its includes are followed, relative to it, so a Larastan include in it turns on `laravel`, and its parameters are migrated |
 | Custom extensions, `rules:` classes, services tagged `phpstan.*` | Reported and skipped, one line each |
 
 The rule mapping lists PHPStan identifiers. An exact identifier wins over a pattern.

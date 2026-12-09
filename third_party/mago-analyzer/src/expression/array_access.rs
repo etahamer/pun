@@ -130,7 +130,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for ArrayAccess<'arena> {
                 extended_var_id,
                 None,
                 container_type.can_be_null() && expression_is_nullsafe(self.array),
-            );
+            )
+            .with_from_docblock(container_type.from_docblock() || index_type.from_docblock());
 
             if let Some(cached_type) = cached_type
                 && !access_type.is_null()

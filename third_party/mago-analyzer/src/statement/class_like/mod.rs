@@ -28,6 +28,7 @@ use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
+use mago_codex::ttype::expander::StaticClassType;
 use mago_codex::ttype::expander::TypeExpansionOptions;
 use mago_codex::ttype::expander::expand_union;
 use mago_codex::ttype::get_array_parameters;
@@ -332,6 +333,7 @@ fn check_unused_template_parameters<'ctx, A>(
         if class_like_metadata
             .mixins
             .iter()
+            .chain(&class_like_metadata.yield_type)
             .chain(class_like_metadata.magic_properties.values().filter_map(|property| property.type_metadata.as_ref()))
             .any(|type_metadata| type_contains_template_param(&type_metadata.type_union, *template_name, class_name))
         {
@@ -1945,7 +1947,11 @@ fn check_template_parameters<'ctx, A>(
                 expand_union(
                     context.codebase,
                     &mut replaced_template_type,
-                    &TypeExpansionOptions { self_class: Some(class_like_metadata.original_name), ..Default::default() },
+                    &TypeExpansionOptions {
+                        self_class: Some(class_like_metadata.original_name),
+                        static_class_type: StaticClassType::Name(class_like_metadata.name),
+                        ..Default::default()
+                    },
                 );
 
                 if is_type_compatible(context.codebase, &extended_type, &replaced_template_type) {
@@ -4184,9 +4190,20 @@ fn check_class_like_constants<'ctx, 'arena, A>(
                     );
                 }
 
-                let (Some(child_type), Some(parent_type)) =
-                    (&child_constant.type_declaration, &parent_constant.type_declaration)
-                else {
+                let Some(parent_type) = &parent_constant.type_declaration else {
+                    continue;
+                };
+
+                let Some(child_type) = &child_constant.type_declaration else {
+                    report_untyped_constant_override(
+                        context,
+                        class_like_metadata.original_name,
+                        constant_name,
+                        item.name.span(),
+                        parent_metadata.original_name,
+                        parent_type,
+                    );
+
                     continue;
                 };
 
@@ -4296,6 +4313,19 @@ fn check_class_like_constants<'ctx, 'arena, A>(
                         )
                         .with_note("All interface constants are implicitly public and implementing classes must maintain public visibility.")
                         .with_help(format!("Change the visibility of `{constant_name}` to `public`.")),
+                    );
+                }
+
+                if child_constant.type_declaration.is_none()
+                    && let Some(interface_type) = &interface_constant.type_declaration
+                {
+                    report_untyped_constant_override(
+                        context,
+                        class_like_metadata.original_name,
+                        constant_name,
+                        item.name.span(),
+                        interface_metadata.original_name,
+                        interface_type,
                     );
                 }
 
@@ -4546,6 +4576,34 @@ fn returns_static(method: &FunctionLikeMetadata) -> bool {
             .iter()
             .any(|atomic| matches!(atomic, TAtomic::Object(TObject::Named(named_object)) if named_object.is_static))
     })
+}
+
+fn report_untyped_constant_override<A>(
+    context: &mut Context<'_, '_, A>,
+    class_name: Word,
+    constant_name: Word,
+    constant_span: Span,
+    parent_name: Word,
+    parent_type: &TypeMetadata,
+) where
+    A: Arena,
+{
+    let parent_type_id = parent_type.type_union.get_id();
+
+    context.collector.report_with_code(
+        IssueCode::IncompatibleConstantType,
+        Issue::error(format!(
+            "Constant `{class_name}::{constant_name}` must declare a type compatible with `{parent_type_id}`."
+        ))
+        .with_annotation(Annotation::primary(constant_span).with_message("This constant has no type declaration"))
+        .with_annotation(
+            Annotation::secondary(parent_type.span).with_message(format!(
+                "`{parent_name}::{constant_name}` is declared with type `{parent_type_id}` here"
+            )),
+        )
+        .with_note("PHP refuses to compile an untyped constant that overrides a typed one.")
+        .with_help(format!("Declare `{constant_name}` with the type `{parent_type_id}` or a narrower one.")),
+    );
 }
 
 #[cfg(test)]

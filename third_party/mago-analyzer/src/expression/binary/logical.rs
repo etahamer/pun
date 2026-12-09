@@ -41,6 +41,7 @@ use crate::formula::get_formula;
 use crate::formula::negate_or_synthesize;
 use crate::reconciler;
 use crate::utils::conditional;
+use crate::utils::docblock::docblock_variant;
 use crate::utils::expression::expression_has_observable_side_effect;
 use crate::utils::expression::get_cleared_members;
 use crate::utils::expression::uses_variable_as_offset;
@@ -258,7 +259,7 @@ where
 {
     let true_context = block_context.logical_and_true_context.take();
     let left_true_context = is_logical_and_operation(binary.lhs).then(|| Rc::new(RefCell::new(None)));
-    let mut left_block_context = block_context.clone();
+    let mut left_block_context = Box::new(block_context.clone());
     let pre_referenced_var_ids = left_block_context.conditionally_referenced_variable_ids.clone();
     let pre_assigned_var_ids = left_block_context.assigned_variable_ids.clone();
     let pre_conflicting_clause_vars = left_block_context.parent_conflicting_clause_variables.clone();
@@ -271,6 +272,40 @@ where
     let left_was_inside_general_use = left_block_context.flags.inside_general_use();
     left_block_context.flags.set_inside_general_use(true);
     binary.lhs.analyze(context, &mut left_block_context, artifacts)?;
+
+    analyze_logical_and_after_left(
+        binary,
+        context,
+        block_context,
+        artifacts,
+        true_context,
+        left_true_context,
+        *left_block_context,
+        pre_referenced_var_ids,
+        pre_assigned_var_ids,
+        pre_conflicting_clause_vars,
+        left_was_inside_general_use,
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn analyze_logical_and_after_left<'ctx, 'arena, A>(
+    binary: &Binary<'arena>,
+    context: &mut Context<'ctx, 'arena, A>,
+    block_context: &mut BlockContext<'ctx>,
+    artifacts: &mut AnalysisArtifacts,
+    true_context: Option<Rc<RefCell<Option<BlockContext<'ctx>>>>>,
+    left_true_context: Option<Rc<RefCell<Option<BlockContext<'ctx>>>>>,
+    mut left_block_context: BlockContext<'ctx>,
+    pre_referenced_var_ids: WordSet,
+    pre_assigned_var_ids: WordMap<u32>,
+    pre_conflicting_clause_vars: WordSet,
+    left_was_inside_general_use: bool,
+) -> Result<(), AnalysisError>
+where
+    A: Arena,
+{
     left_block_context.logical_and_true_context = None;
     left_block_context.flags.set_inside_general_use(left_was_inside_general_use);
 
@@ -353,8 +388,19 @@ where
     }
 
     let mut changed_var_ids = WordSet::default();
-    let mut right_block_context =
-        left_true_context.and_then(|scope| scope.borrow_mut().take()).unwrap_or_else(|| left_block_context.clone());
+    let left_true_block_context = left_true_context.and_then(|scope| scope.borrow_mut().take());
+    if let Some(left_true_block_context) = &left_true_block_context {
+        left_assertions.retain(|variable_id, _| {
+            let bytes = variable_id.as_bytes();
+            bytes.ends_with(b"()")
+                || left_true_block_context.locals.contains_key(variable_id)
+                || (memchr::memmem::find(bytes, b"->").is_none()
+                    && memchr::memmem::find(bytes, b"::").is_none()
+                    && !bytes.contains(&b'['))
+        });
+    }
+
+    let mut right_block_context = left_true_block_context.unwrap_or_else(|| left_block_context.clone());
     right_block_context.if_body_context.clone_from(&left_block_context.if_body_context);
     right_block_context.known_functions.extend(left_block_context.known_functions.iter().copied());
     right_block_context.known_constants.extend(left_block_context.known_constants.iter().copied());
@@ -401,10 +447,19 @@ where
     let result_type: TUnion;
     if lhs_type.is_always_falsy() {
         if !block_context.flags.inside_loop_expressions() {
-            report_redundant_logical_operation(context, binary, "always falsy", "not evaluated", "`false`", None);
+            report_redundant_logical_operation(
+                context,
+                binary,
+                "always falsy",
+                "not evaluated",
+                "`false`",
+                None,
+                lhs_type.from_docblock(),
+            );
         }
 
-        result_type = get_false();
+        // Pun: the never-evaluated right operand keeps its assignments in the right-hand scope (BooleanAndHandler).
+        result_type = get_false().with_from_docblock(lhs_type.from_docblock());
         binary.rhs.analyze(context, &mut right_block_context, artifacts)?;
     } else {
         binary.rhs.analyze(context, &mut right_block_context, artifacts)?;
@@ -427,16 +482,25 @@ where
                 "evaluated",
                 "the boolean value of the right-hand side",
                 Some(false), // remove left
+                lhs_type.from_docblock(),
             );
         }
 
         if rhs_type.is_always_falsy() {
             // x && false → false (no fix)
             if !block_context.flags.inside_loop_expressions() {
-                report_redundant_logical_operation(context, binary, "evaluated", "always falsy", "`false`", None);
+                report_redundant_logical_operation(
+                    context,
+                    binary,
+                    "evaluated",
+                    "always falsy",
+                    "`false`",
+                    None,
+                    rhs_type.from_docblock(),
+                );
             }
 
-            result_type = get_false();
+            result_type = get_false().with_from_docblock(rhs_type.from_docblock());
         } else if rhs_type.is_always_truthy() {
             // x && true → x (remove right, keep left)
             if !block_context.flags.inside_loop_expressions() {
@@ -447,11 +511,12 @@ where
                     "always truthy",
                     "the boolean value of the left-hand side",
                     Some(true), // remove right
+                    rhs_type.from_docblock(),
                 );
             }
 
             if left_is_truthy {
-                result_type = get_true();
+                result_type = get_true().with_from_docblock(lhs_type.from_docblock() || rhs_type.from_docblock());
             } else {
                 result_type = get_bool();
             }
@@ -692,6 +757,37 @@ where
 
     binary.lhs.analyze(context, block_context, artifacts)?;
 
+    analyze_logical_or_after_left(
+        binary,
+        context,
+        block_context,
+        artifacts,
+        false_context,
+        left_false_context,
+        pre_referenced_var_ids,
+        pre_assigned_var_ids,
+        if_body_context,
+        was_inside_conditional,
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn analyze_logical_or_after_left<'ctx, 'arena, A>(
+    binary: &Binary<'arena>,
+    context: &mut Context<'ctx, 'arena, A>,
+    block_context: &mut BlockContext<'ctx>,
+    artifacts: &mut AnalysisArtifacts,
+    false_context: Option<Rc<RefCell<Option<BlockContext<'ctx>>>>>,
+    left_false_context: Option<Rc<RefCell<Option<BlockContext<'ctx>>>>>,
+    pre_referenced_var_ids: WordSet,
+    pre_assigned_var_ids: WordMap<u32>,
+    if_body_context: Option<Rc<RefCell<BlockContext<'ctx>>>>,
+    was_inside_conditional: bool,
+) -> Result<(), AnalysisError>
+where
+    A: Arena,
+{
     block_context.logical_or_false_context = None;
     block_context.flags.set_inside_conditional(was_inside_conditional);
     block_context.if_body_context = if_body_context;
@@ -773,8 +869,17 @@ where
 
     if lhs_type.is_always_truthy() {
         // true || x → true (no fix)
-        report_redundant_logical_operation(context, binary, "always true", "not evaluated", "`true`", None);
-        result_type = get_true();
+        report_redundant_logical_operation(
+            context,
+            binary,
+            "always true",
+            "not evaluated",
+            "`true`",
+            None,
+            lhs_type.from_docblock(),
+        );
+        // Pun: the never-evaluated right operand keeps its assignments in the right-hand scope (BooleanOrHandler).
+        result_type = get_true().with_from_docblock(lhs_type.from_docblock());
         right_block_context.flags.set_has_returned(true);
         binary.rhs.analyze(context, &mut right_block_context, artifacts)?;
     } else {
@@ -829,12 +934,30 @@ where
         if lhs_type.is_always_falsy() {
             if rhs_type.is_always_falsy() {
                 // false || false → false (no fix)
-                report_redundant_logical_operation(context, binary, "always falsy", "always falsy", "`false`", None);
-                result_type = get_false();
+                let from_docblock = lhs_type.from_docblock() || rhs_type.from_docblock();
+                report_redundant_logical_operation(
+                    context,
+                    binary,
+                    "always falsy",
+                    "always falsy",
+                    "`false`",
+                    None,
+                    from_docblock,
+                );
+                result_type = get_false().with_from_docblock(from_docblock);
             } else if rhs_type.is_always_truthy() {
                 // false || true → true (no fix)
-                report_redundant_logical_operation(context, binary, "always falsy", "always truthy", "`true`", None);
-                result_type = get_true();
+                let from_docblock = lhs_type.from_docblock() || rhs_type.from_docblock();
+                report_redundant_logical_operation(
+                    context,
+                    binary,
+                    "always falsy",
+                    "always truthy",
+                    "`true`",
+                    None,
+                    from_docblock,
+                );
+                result_type = get_true().with_from_docblock(from_docblock);
             } else {
                 // false || x → x (remove left, keep right)
                 report_redundant_logical_operation(
@@ -844,6 +967,7 @@ where
                     "evaluated",
                     "the boolean value of the right-hand side",
                     Some(false), // remove left
+                    lhs_type.from_docblock(),
                 );
 
                 result_type = get_bool();
@@ -857,14 +981,23 @@ where
                 "always falsy",
                 "the boolean value of the left-hand side",
                 Some(true), // remove right
+                rhs_type.from_docblock(),
             );
 
             result_type = get_bool();
         } else if rhs_type.is_always_truthy() {
             // x || true → true (no fix)
-            report_redundant_logical_operation(context, binary, "evaluated", "always truthy", "`true`", None);
+            report_redundant_logical_operation(
+                context,
+                binary,
+                "evaluated",
+                "always truthy",
+                "`true`",
+                None,
+                rhs_type.from_docblock(),
+            );
 
-            result_type = get_true();
+            result_type = get_true().with_from_docblock(rhs_type.from_docblock());
         } else {
             result_type = get_bool();
         }
@@ -1184,10 +1317,12 @@ where
                     describe(rhs_known),
                     if result { "`true`" } else { "`false`" },
                     None,
+                    lhs_type.from_docblock() || rhs_type.from_docblock(),
                 );
             }
 
             if result { get_true() } else { get_false() }
+                .with_from_docblock(lhs_type.from_docblock() || rhs_type.from_docblock())
         }
         _ => get_bool(),
     };
@@ -1274,6 +1409,7 @@ fn report_redundant_logical_operation<'arena, A>(
     rhs_description: &str,
     result_value_str: &str,
     side_to_remove: Option<bool>,
+    from_docblock: bool,
 ) where
     A: Arena,
 {
@@ -1318,11 +1454,13 @@ fn report_redundant_logical_operation<'arena, A>(
             binary.lhs.span().join(binary.operator.span())
         };
 
-        context.collector.propose_with_code(IssueCode::RedundantLogicalOperation, issue, |edits| {
+        let (code, issue) = docblock_variant(IssueCode::RedundantLogicalOperation, issue, from_docblock);
+        context.collector.propose_with_code(code, issue, |edits| {
             edits.push(TextEdit::delete(to_remove).with_safety(Safety::PotentiallyUnsafe));
         });
     } else {
-        context.collector.report_with_code(IssueCode::RedundantLogicalOperation, issue);
+        let (code, issue) = docblock_variant(IssueCode::RedundantLogicalOperation, issue, from_docblock);
+        context.collector.report_with_code(code, issue);
     }
 }
 

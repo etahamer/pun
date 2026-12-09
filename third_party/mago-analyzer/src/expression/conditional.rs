@@ -39,6 +39,7 @@ use crate::formula::negate_or_synthesize;
 use crate::reconciler::assertion_reconciler;
 use crate::reconciler::reconcile_keyed_types;
 use crate::utils::conditional;
+use crate::utils::docblock::docblock_variant;
 use crate::utils::expression::get_cleared_members;
 use crate::utils::expression::is_derived_access_path;
 use crate::utils::expression::is_offset_access_path;
@@ -181,11 +182,15 @@ where
         artifacts,
         &context.settings.algebra_thresholds(),
         context.settings.formula_size_threshold,
-    );
+    )
+    .into_iter()
+    .map(Rc::new)
+    .collect::<Vec<_>>()
+    .into();
 
     if_scope.negated_types = find_satisfying_assignments(
         saturate_clauses(
-            block_context.clauses.iter().map(Rc::deref).chain(if_scope.negated_clauses.iter()),
+            block_context.clauses.iter().chain(if_scope.negated_clauses.iter()).map(Rc::deref),
             &context.settings.algebra_thresholds(),
         )
         .as_slice(),
@@ -234,7 +239,7 @@ where
     }
 
     else_block_context.clauses = saturate_shared_clauses(
-        else_block_context.clauses.into_iter().chain(if_scope.negated_clauses.iter().cloned().map(Rc::new)),
+        else_block_context.clauses.into_iter().chain(if_scope.negated_clauses.iter().cloned()),
         &context.settings.algebra_thresholds(),
     );
 
@@ -505,7 +510,8 @@ where
                     .with_help("Consider removing the `?:` operator and the right-hand side expression.")
                 };
 
-            context.collector.propose_with_code(IssueCode::RedundantCondition, issue, |edits| {
+            let (code, issue) = docblock_variant(IssueCode::RedundantCondition, issue, condition_type.from_docblock());
+            context.collector.propose_with_code(code, issue, |edits| {
                 if let Some(then_expr) = then {
                     // Ternary: `$a ? $b : $c` where $a is always truthy
                     // Delete `$a ?` and `: $c`, keep `$b`
@@ -560,7 +566,8 @@ where
                     .with_help("Consider replacing the entire expression with just the right-hand side.")
                 };
 
-            context.collector.propose_with_code(IssueCode::ImpossibleCondition, issue, |edits| {
+            let (code, issue) = docblock_variant(IssueCode::ImpossibleCondition, issue, condition_type.from_docblock());
+            context.collector.propose_with_code(code, issue, |edits| {
                 // For always-falsy conditions, delete everything before the else expression
                 // This works for both ternary (`$a ? $b : $c`) and elvis (`$a ?: $c`)
                 edits.push(

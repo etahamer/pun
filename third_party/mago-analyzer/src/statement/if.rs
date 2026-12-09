@@ -1,4 +1,5 @@
 use mago_allocator::Arena;
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -215,11 +216,15 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
             artifacts,
             &context.settings.algebra_thresholds(),
             context.settings.formula_size_threshold,
-        );
+        )
+        .into_iter()
+        .map(Rc::new)
+        .collect::<Vec<_>>()
+        .into();
         let mut saved_if_clauses = if_clauses;
 
         let all_negated_clauses = saturate_clauses(
-            block_context.clauses.iter().map(Rc::deref).chain(if_scope.negated_clauses.iter()),
+            block_context.clauses.iter().chain(if_scope.negated_clauses.iter()).map(Rc::deref),
             &context.settings.algebra_thresholds(),
         );
 
@@ -252,19 +257,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
         if_scope
             .negated_types
             .retain(|key, _| !transferred.contains(key));
-        if_scope.negated_clauses = BlockContext::remove_reconciled_clause_refs(
-            &if_scope
-                .negated_clauses
-                .iter()
-                .cloned()
-                .map(Rc::new)
-                .collect::<Vec<_>>(),
-            &transferred,
-        )
-        .0
-        .into_iter()
-        .map(Rc::unwrap_or_clone)
-        .collect();
+        if_scope.negated_clauses =
+            BlockContext::remove_reconciled_clause_refs(&if_scope.negated_clauses.to_vec(), &transferred).0.into();
 
         let pre_assignment_else_redefined_locals: WordMap<Rc<TUnion>> = temporary_else_context
             .locals
@@ -332,7 +326,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
             .clone_from(&temporary_else_context.definitely_uninitialized_property_ids);
 
         else_block_context.clauses = mago_algebra::saturate_shared_clauses(
-            else_block_context.clauses.iter().cloned().chain(if_scope.negated_clauses.iter().cloned().map(Rc::new)),
+            else_block_context.clauses.iter().cloned().chain(if_scope.negated_clauses.iter().cloned()),
             &context.settings.algebra_thresholds(),
         );
 
@@ -394,12 +388,12 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
             };
 
             saved_if_clauses.retain(&unchanged_clause);
-            if_scope.negated_clauses.retain(unchanged_clause);
+            if_scope.negated_clauses.retain(|clause| unchanged_clause(clause));
             synthesize_branch_discriminator_clauses(
                 &if_body_redefined_snapshot,
                 &else_block_context,
                 &saved_if_clauses,
-                &if_scope.negated_clauses,
+                &if_scope.negated_clauses.iter().map(|clause| (**clause).clone()).collect::<Vec<_>>(),
                 self.condition.span(),
                 &context.settings.algebra_thresholds(),
                 context.settings.formula_size_threshold,
@@ -545,6 +539,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for If<'arena> {
 
         for (variable_id, variable_type) in branch_descendants {
             block_context.locals.entry(variable_id).or_insert(variable_type);
+        }
+
+        for variable_id in &if_scope.removed_variables {
+            block_context.locals.remove(variable_id);
         }
 
         let unset_variables = if_scope.unset_variables.unwrap_or_default();
@@ -721,7 +719,11 @@ where
         ));
     }
 
-    for variable_id in &if_block_context.parent_conflicting_clause_variables {
+    for variable_id in if_block_context
+        .parent_conflicting_clause_variables
+        .iter()
+        .chain(if_block_context.possibly_assigned_variable_ids.iter())
+    {
         outer_block_context.remove_variable_from_conflicting_clauses(context, *variable_id, None);
     }
 
@@ -923,49 +925,53 @@ where
         }
     }
 
-    let mut entry_clauses = vec![];
-    for mut clause in if_conditional_scope.entry_clauses {
-        'set_clause: for key in clause.possibilities.keys() {
-            for conditional_assigned_variable_id in assigned_in_conditional_variable_ids.keys() {
-                if key != conditional_assigned_variable_id
-                    && !is_derived_access_path(*key, *conditional_assigned_variable_id)
-                {
-                    continue;
+    let mut entry_clauses = Cow::Borrowed(&if_scope.negated_clauses);
+    if !assigned_in_conditional_variable_ids.is_empty() {
+        let mut assigned_entry_clauses = vec![];
+        for mut clause in if_scope.negated_clauses.iter().cloned() {
+            'set_clause: for key in clause.possibilities.keys() {
+                for conditional_assigned_variable_id in assigned_in_conditional_variable_ids.keys() {
+                    if key != conditional_assigned_variable_id
+                        && !is_derived_access_path(*key, *conditional_assigned_variable_id)
+                    {
+                        continue;
+                    }
+
+                    clause = Rc::new(Clause::new(
+                        AssertionMap::default(),
+                        else_if_clause.0.span(),
+                        else_if_clause.0.span(),
+                        Some(true),
+                        Some(true),
+                        Some(false),
+                    ));
+
+                    break 'set_clause;
                 }
-
-                clause = Clause::new(
-                    AssertionMap::default(),
-                    else_if_clause.0.span(),
-                    else_if_clause.0.span(),
-                    Some(true),
-                    Some(true),
-                    Some(false),
-                );
-
-                break 'set_clause;
             }
+
+            assigned_entry_clauses.push(clause);
         }
 
-        entry_clauses.push(Rc::new(clause));
+        entry_clauses = Cow::Owned(assigned_entry_clauses.into());
     }
 
     check_for_paradox(
         &mut context.collector,
-        &entry_clauses,
+        &entry_clauses.relevant_to(&else_if_clauses, &context.settings.algebra_thresholds()),
         &else_if_clauses,
         else_if_clause.0.span(),
         &context.settings.algebra_thresholds(),
         true,
     );
 
+    let entry_clause_hashes = entry_clauses.hashes();
+    let context_clause_hashes =
+        else_if_block_context.clauses.iter().map(|clause| clause.hash).collect::<HashSet<u32>>();
     let else_if_clauses = saturate_clauses(else_if_clauses.iter(), &context.settings.algebra_thresholds());
-    else_if_block_context.clauses = mago_algebra::saturate_shared_clauses(
-        else_if_clauses
-            .iter()
-            .cloned()
-            .map(Rc::new)
-            .chain(entry_clauses.iter().cloned())
-            .chain(else_if_block_context.clauses.iter().cloned()),
+    let mut else_if_context_clauses = entry_clauses.saturate_around(
+        &else_if_clauses.iter().cloned().map(Rc::new).collect::<Vec<_>>(),
+        &else_if_block_context.clauses,
         &context.settings.algebra_thresholds(),
     );
 
@@ -976,26 +982,27 @@ where
             .map(|clause| clause.hash)
             .collect::<HashSet<u32>>();
 
-        else_if_block_context.clauses.retain(|clause| !reconciled_expression_clauses.contains(&clause.hash));
+        else_if_context_clauses.retain(|clause| !reconciled_expression_clauses.contains(&clause.hash));
     }
 
-    if entry_clauses.iter().any(|clause| !clause.possibilities.is_empty()) {
-        let omit_keys =
-            entry_clauses.iter().flat_map(|clause| clause.possibilities.keys()).copied().collect::<WordSet>();
-
+    let entry_variables = entry_clauses.variables();
+    if !entry_variables.is_empty() {
         let (outer_truthes, _) = find_satisfying_assignments_iter(
             outer_block_context.clauses.iter().map(Rc::as_ref),
             None,
             &mut WordSet::default(),
         );
 
-        let omit_keys = omit_keys.into_iter().filter(|key| !outer_truthes.contains_key(key)).collect::<WordSet>();
+        let omit_keys =
+            entry_variables.iter().filter(|key| !outer_truthes.contains_key(*key)).copied().collect::<WordSet>();
 
         conditionally_referenced_variable_ids.retain(|key| !omit_keys.contains(key));
     }
 
     let (reconcilable_else_if_types, active_else_if_types) = find_satisfying_assignments_iter(
-        else_if_block_context.clauses.iter().map(Rc::as_ref),
+        else_if_context_clauses.added().map(Rc::as_ref).filter(|clause| {
+            !entry_clause_hashes.contains(&clause.hash) && !context_clause_hashes.contains(&clause.hash)
+        }),
         Some(else_if_clause.0.span()),
         &mut conditionally_referenced_variable_ids,
     );
@@ -1015,15 +1022,7 @@ where
     // The earlier branches' negations describe the old value of a variable this condition reassigns.
     for assigned_variable_id in assigned_in_conditional_variable_ids.keys() {
         if_scope.negated_types.swap_remove(assigned_variable_id);
-    }
-
-    if !assigned_in_conditional_variable_ids.is_empty() {
-        if_scope.negated_clauses.retain(|clause| {
-            !clause
-                .possibilities
-                .keys()
-                .any(|variable_id| assigned_in_conditional_variable_ids.contains_key(variable_id))
-        });
+        if_scope.applied_negated_type_counts.remove(assigned_variable_id);
     }
 
     let all_negated_variables =
@@ -1059,11 +1058,6 @@ where
         );
 
         if !newly_reconciled_variable_ids.is_empty() {
-            BlockContext::retain_unreconciled_clauses(
-                &mut else_if_block_context.clauses,
-                &newly_reconciled_variable_ids,
-            );
-
             let mut variables_to_remove = vec![];
             for (changed_variable_id, _) in &reconcilable_else_if_types {
                 for variable_id in else_if_block_context.locals.keys() {
@@ -1089,6 +1083,17 @@ where
         }
     }
 
+    else_if_block_context.clauses = else_if_context_clauses.without_mentions_of(&newly_reconciled_variable_ids);
+
+    if !assigned_in_conditional_variable_ids.is_empty() {
+        if_scope.negated_clauses.retain(|clause| {
+            !clause
+                .possibilities
+                .keys()
+                .any(|variable_id| assigned_in_conditional_variable_ids.contains_key(variable_id))
+        });
+    }
+
     let old_else_if_locals = else_if_block_context.locals.clone();
     let pre_assigned_variable_ids = std::mem::take(&mut else_if_block_context.assigned_variable_ids);
     let pre_possibly_assigned_variable_ids = std::mem::take(&mut else_if_block_context.possibly_assigned_variable_ids);
@@ -1105,7 +1110,11 @@ where
         ));
     }
 
-    for variable_id in &else_if_block_context.parent_conflicting_clause_variables {
+    for variable_id in else_if_block_context
+        .parent_conflicting_clause_variables
+        .iter()
+        .chain(else_if_block_context.possibly_assigned_variable_ids.iter())
+    {
         outer_block_context.remove_variable_from_conflicting_clauses(context, *variable_id, None);
     }
 
@@ -1213,10 +1222,9 @@ where
         context.settings.formula_size_threshold,
     );
 
-    if_scope.negated_clauses = saturate_clauses(
-        if_scope.negated_clauses.iter().chain(negated_formula.iter()),
-        &context.settings.algebra_thresholds(),
-    );
+    if_scope
+        .negated_clauses
+        .saturate_with(negated_formula.into_iter().map(Rc::new), &context.settings.algebra_thresholds());
 
     outer_block_context.update_references_possibly_from_confusing_scope(&else_if_block_context);
 
@@ -1269,7 +1277,7 @@ where
     };
 
     else_block_context.clauses = mago_algebra::saturate_shared_clauses(
-        else_block_context.clauses.iter().cloned().chain(if_scope.negated_clauses.iter().cloned().map(Rc::new)),
+        else_block_context.clauses.iter().cloned().chain(if_scope.negated_clauses.iter().cloned()),
         &context.settings.algebra_thresholds(),
     );
 
@@ -1301,6 +1309,10 @@ where
 
         let mut variables_to_remove = vec![];
         for changed_variable_id in &changed_variable_ids {
+            if original_context.locals.get(changed_variable_id) == else_block_context.locals.get(changed_variable_id) {
+                continue;
+            }
+
             for variable_id in else_block_context.locals.keys() {
                 if variable_id.eq(changed_variable_id) {
                     continue;
@@ -1380,7 +1392,11 @@ where
         }
     }
 
-    for variable_id in &else_block_context.parent_conflicting_clause_variables {
+    for variable_id in else_block_context
+        .parent_conflicting_clause_variables
+        .iter()
+        .chain(else_block_context.possibly_assigned_variable_ids.iter())
+    {
         outer_block_context.remove_variable_from_conflicting_clauses(context, *variable_id, None);
     }
 
@@ -1573,8 +1589,12 @@ fn update_if_scope<'ctx, A>(
         None => if_scope.unset_variables = Some(unset_variables),
     }
 
+    let mut removed_variables = WordSet::default();
     let mut redefined_variables =
-        if_block_context.get_redefined_locals(&outer_block_context.locals, false, &mut WordSet::default());
+        if_block_context.get_redefined_locals(&outer_block_context.locals, false, &mut removed_variables);
+    if_scope
+        .removed_variables
+        .extend(removed_variables.into_iter().filter(|variable_id| !is_plain_variable_id(variable_id.as_bytes())));
 
     for (variable_id, variable_type) in &if_block_context.locals {
         if outer_block_context.locals.contains_key(variable_id) {
@@ -2000,9 +2020,9 @@ mod tests {
             }
         "},
         issues = [
-            IssueCode::RedundantComparison,
-            IssueCode::ImpossibleCondition,
-            IssueCode::NoValue,
+            IssueCode::RedundantConditionGivenDocblockType,
+            IssueCode::DocblockTypeContradiction,
+            IssueCode::DocblockTypeContradiction,
         ],
     }
 
@@ -2418,7 +2438,7 @@ mod tests {
             function takes_string_unreachable(string $_s): void {}
 
             /** @param string|null $input */
-            function test_redundant_else_check_is_null($input): void {
+            function test_redundant_else_check_is_null(?string $input): void {
                 if ($input === null) {
                     // $input is null
                 } else {

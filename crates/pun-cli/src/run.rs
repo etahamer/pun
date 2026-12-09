@@ -926,6 +926,11 @@ fn scan_project(cfg: &Config, files: &[PathBuf]) -> Arc<pun_lint::rules::facts::
     for a in &project.autoloaded {
         by_class.entry(&a.class).or_insert(&a.path);
     }
+    // Registered after Composer's own loader, so a class the project's autoloader finds wins.
+    let rector = rector_classmap(&cfg.root);
+    for (class, path) in &rector {
+        by_class.entry(class).or_insert(path);
+    }
     let psr0 = project.autoloaded.iter().any(|a| a.psr0);
     let autoload = |class: &[u8]| {
         let path = by_class.get(class).or_else(|| {
@@ -952,6 +957,20 @@ fn composer_classmap(root: &Path) -> Vec<(Vec<u8>, PathBuf)> {
             (class.into_bytes(), path)
         })
         .collect()
+}
+
+/// rector/rector autoloads only its `bootstrap.php`, which hands `Rector\` and `RectorPrefix…` classes to the
+/// Composer autoloader bundled in the package (`vendor/rector/rector/vendor/autoload.php`) and no other class, so
+/// its rules and their dependencies are in no map of the project's (#285).
+fn rector_classmap(root: &Path) -> Vec<(Vec<u8>, PathBuf)> {
+    let package = root.join("vendor/rector/rector");
+    if !composer_files(root).contains(&package.join("bootstrap.php")) {
+        return Vec::new();
+    }
+    let mut classmap = composer_classmap(&package);
+    classmap
+        .retain(|(class, _)| class.starts_with(b"rector\\") || class.starts_with(b"rectorprefix"));
+    classmap
 }
 
 fn composer_files(root: &Path) -> Vec<PathBuf> {

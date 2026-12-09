@@ -1,0 +1,33 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "returns.php",
+   "line": 20,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: GenericUnionReturns\\Box<GenericUnionReturns\\A>|GenericUnionReturns\\Box<GenericUnionReturns\\B>",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 26,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: GenericUnionReturns\\Box<GenericUnionReturns\\A>|GenericUnionReturns\\Box<GenericUnionReturns\\B>",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 41,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: GenericUnionReturns\\Box<GenericUnionReturns\\A>|GenericUnionReturns\\Box<GenericUnionReturns\\B>",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 45,
+   "identifier": "return.unusedType",
+   "message": "Function GenericUnionReturns\\rn() never returns GenericUnionReturns\\Box<GenericUnionReturns\\B> so it can be removed from the return type.",
+   "tip": null
+  }
+ ]
+}

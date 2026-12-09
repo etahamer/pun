@@ -5,6 +5,7 @@ use foldhash::HashSet;
 use mago_algebra::AssertionMap;
 use mago_algebra::assertion_set::AssertionSet;
 use mago_algebra::clause::Clause;
+use mago_algebra::saturated::SaturatedClauses;
 use mago_codex::ttype::union::TUnion;
 use mago_word::Word;
 use mago_word::WordMap;
@@ -29,8 +30,9 @@ pub struct IfScope<'ctx> {
     pub possibly_redefined_variables: WordMap<Rc<TUnion>>,
     pub updated_variables: WordSet,
     pub negated_types: AssertionMap<Word, AssertionSet>,
+    pub applied_negated_type_counts: WordMap<usize>,
     pub conditionally_changed_variable_ids: WordSet,
-    pub negated_clauses: Vec<Clause>,
+    pub negated_clauses: SaturatedClauses,
     pub reasonable_clauses: Vec<Rc<Clause>>,
     pub final_actions: ControlActionSet,
     pub if_actions: ControlActionSet,
@@ -45,6 +47,7 @@ pub struct IfScope<'ctx> {
     pub definitely_called_methods: Option<HashSet<Word>>,
     pub unset_variables: Option<WordSet>,
     pub possibly_unset_variables: WordSet,
+    pub removed_variables: WordSet,
 }
 
 impl IfScope<'_> {
@@ -63,8 +66,9 @@ impl IfScope<'_> {
             possibly_redefined_variables: WordMap::default(),
             updated_variables: WordSet::default(),
             negated_types: AssertionMap::default(),
+            applied_negated_type_counts: WordMap::default(),
             conditionally_changed_variable_ids: WordSet::default(),
-            negated_clauses: Vec::default(),
+            negated_clauses: SaturatedClauses::default(),
             reasonable_clauses: Vec::default(),
             final_actions: ControlActionSet::new(),
             if_actions: ControlActionSet::new(),
@@ -74,6 +78,7 @@ impl IfScope<'_> {
             definitely_called_methods: None,
             unset_variables: None,
             possibly_unset_variables: WordSet::default(),
+            removed_variables: WordSet::default(),
         }
     }
 }

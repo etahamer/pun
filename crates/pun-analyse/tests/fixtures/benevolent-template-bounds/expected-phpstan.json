@@ -1,0 +1,82 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "templates.php",
+   "line": 35,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 36,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 37,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 38,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 39,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 40,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: int|string",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 41,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 42,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 43,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (array|float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 44,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: (float|int)",
+   "tip": null
+  },
+  {
+   "file": "templates.php",
+   "line": 52,
+   "identifier": "argument.type",
+   "message": "Parameter #1 $value of function BenevolentTemplateBounds\\takesInt expects int, int|string given.",
+   "tip": null
+  }
+ ]
+}

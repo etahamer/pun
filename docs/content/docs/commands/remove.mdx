@@ -3,7 +3,7 @@ title: pun remove
 description: Remove a package.
 ---
 
-Remove a package from `composer.json`, then update and install. Also runs as `pun rm`.
+Remove a package from `composer.json`, then update and install. Also runs as `pun rm`, `pun uninstall` and `pun composer remove`.
 
 ## Usage
 
@@ -22,13 +22,18 @@ pun rm 'spatie/*'
 | --- | --- |
 | `--no-update` | Only edit `composer.json`. |
 | `-p`, `--package=<member>` | Edit this [workspace](/docs/guides/workspaces) member. |
+| `--dev` | Remove from `require-dev`. |
+| `--dry-run` | Show the changes, write nothing. |
+| `--unused` | Also remove the locked packages nothing requires any more. |
+| `--update-no-dev` | Install without the dev packages afterwards. |
+| `--no-update-with-dependencies` | Update only the removed packages, not their dependencies. |
 
-Remove also takes the [`pun update`](/docs/commands/update#options) options (except `--dry-run`) and the [`pun install`](/docs/commands/install#options) options.
+Remove also takes the [`pun update`](/docs/commands/update#options) resolution options and the [`pun install`](/docs/commands/install#options) options.
 
 ## What happens
 
-- Removes the package from `require` or `require-dev`.
-- Runs `pun update`, so unused packages leave the lock and `vendor/`.
+- Removes the package from `require`, or from `require-dev` with `--dev`. A package only the other section has is named and kept, unless you answer yes in a terminal, as in Composer.
+- Runs `pun update` for the named packages, also when `composer.json` had none of them, so unused packages leave the lock and `vendor/`.
 - If the install fails, restores `composer.json` and `composer.lock`.
 
 ## Exit codes

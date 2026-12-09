@@ -644,7 +644,7 @@ where
         name: metadata.original_name,
         type_parameters: type_parameters.map(Vec::into_boxed_slice),
         variances: None,
-        is_static: classname.is_static() || matches!(classname.origin, ResolutionOrigin::Object { is_this: true }),
+        is_static: classname.is_static() || matches!(classname.origin, ResolutionOrigin::Object { is_this: true, .. }),
         is_this: false,
         is_exact: metadata.kind.is_class()
             && !metadata.flags.is_abstract()

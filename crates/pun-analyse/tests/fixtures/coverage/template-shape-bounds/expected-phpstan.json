@@ -1,0 +1,75 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "bounds.php",
+   "line": 44,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: list<array{min_qty: int, price: int, label?: string}>",
+   "tip": null
+  },
+  {
+   "file": "bounds.php",
+   "line": 45,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{id: 1, name: 'x'}",
+   "tip": null
+  },
+  {
+   "file": "bounds.php",
+   "line": 46,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{id: int, name: string}",
+   "tip": null
+  },
+  {
+   "file": "bounds.php",
+   "line": 47,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{id: 1}",
+   "tip": null
+  },
+  {
+   "file": "bounds.php",
+   "line": 48,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{id: int}",
+   "tip": null
+  },
+  {
+   "file": "bounds.php",
+   "line": 48,
+   "identifier": "argument.type",
+   "message": "Parameter #1 $row of function TemplateShapeBounds\\same expects array{id: int}, array{name: 'x'} given.",
+   "tip": "Array does not have offset 'id'."
+  },
+  {
+   "file": "bounds.php",
+   "line": 48,
+   "identifier": "argument.templateType",
+   "message": "Unable to resolve the template type TRow in call to function TemplateShapeBounds\\same",
+   "tip": "See: https://phpstan.org/blog/solving-phpstan-error-unable-to-resolve-template-type"
+  },
+  {
+   "file": "bounds.php",
+   "line": 49,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{id: int}",
+   "tip": null
+  },
+  {
+   "file": "bounds.php",
+   "line": 49,
+   "identifier": "argument.type",
+   "message": "Parameter #1 $row of function TemplateShapeBounds\\same expects array{id: int}, array{id: 'x'} given.",
+   "tip": "Offset 'id' (int) does not accept type string."
+  },
+  {
+   "file": "bounds.php",
+   "line": 49,
+   "identifier": "argument.templateType",
+   "message": "Unable to resolve the template type TRow in call to function TemplateShapeBounds\\same",
+   "tip": "See: https://phpstan.org/blog/solving-phpstan-error-unable-to-resolve-template-type"
+  }
+ ]
+}
