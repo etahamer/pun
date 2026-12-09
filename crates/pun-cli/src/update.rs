@@ -1201,7 +1201,8 @@ pub(crate) fn require(mut a: RequireArgs) -> Result<Exit> {
             vec![]
         },
         resolve: a.resolve,
-        transitive: Transitive::Dependencies,
+        // `RequireCommand::doUpdate`: only the named packages, unless -w or -W.
+        transitive: Transitive::OnlyListed,
         dry_run: a.dry_run,
         temporary: vec![],
     };
