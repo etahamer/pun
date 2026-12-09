@@ -496,6 +496,13 @@ fn unroll_array_mutations<'ctx, 'ast, 'arena, A: Arena>(
                 })
             })
             .collect::<Vec<_>>(),
+        // Pun: a sealed keyed constant array unrolls too, as tryProcessUnrolledConstantArrayForeach takes any
+        // constant array (`foreach (['category' => ..., 'plan' => ...] as $param => $allowed)`)
+        Some([TAtomic::Array(TArray::Keyed(array))]) if array.parameters.is_none() => array
+            .known_items
+            .iter()
+            .flat_map(|items| items.iter().map(|(key, (optional, value))| (key.to_union(), *optional, value.clone())))
+            .collect::<Vec<_>>(),
         _ => return Ok(None),
     };
     if entries.is_empty() || entries.len() > 16 || entries.iter().any(|(_, optional, _)| *optional) {

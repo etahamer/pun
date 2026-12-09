@@ -1,0 +1,19 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "writes.php",
+   "line": 17,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{}|array{a?: 1, b?: 1}",
+   "tip": null
+  },
+  {
+   "file": "writes.php",
+   "line": 30,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: non-empty-array{a?: 1, b?: 1}",
+   "tip": null
+  }
+ ]
+}
