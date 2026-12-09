@@ -386,7 +386,6 @@
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug5362
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug7555
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug5474
-4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug4993
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug2851b
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug8485
 4 Comparison/StrictComparisonOfDifferentTypesRuleTest::testBug3633
