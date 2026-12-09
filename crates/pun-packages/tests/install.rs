@@ -920,6 +920,151 @@ fn packages_come_from_the_store_and_their_classes_from_the_class_cache() {
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// A package the update replaces or drops is gone from `vendor/`, and fully deleted, by the time anything could look:
+/// a `pre-autoload-dump` script, or else `post-autoload-dump`; and a directory that can't be deleted still fails the
+/// install, as it does when it is deleted in place.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two installs per case, then the failure"
+)]
+fn replaced_packages_are_deleted_before_the_events() {
+    use std::io::Write;
+    let tmp = std::env::temp_dir().join(format!("pun-install-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&Path::new(FIXTURES).join("project"), &tmp);
+    let base =
+        Lock::from_composer_lock(&std::fs::read_to_string(tmp.join("composer.lock")).unwrap())
+            .unwrap();
+    let package = |name: &str, version: &str, files: &[&str]| {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for file in files {
+            w.start_file(
+                format!("top/{file}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(b"x").unwrap();
+        }
+        let zip = w.finish().unwrap().into_inner();
+        let url = format!("https://repo.acme.test/{name}-{version}.zip");
+        let archive = (tmp.join("cache/files").join(name))
+            .join(format!("{}.zip", pun_packages::php::sha1(url.as_bytes())));
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        std::fs::write(&archive, &zip).unwrap();
+        let json = serde_json::json!({"name": name, "version": version, "dist": {"type": "zip", "url": url, "shasum": pun_packages::php::sha1(&zip)}});
+        LockedPackage(json.as_object().unwrap().clone())
+    };
+    let mut first = base.clone();
+    first
+        .packages
+        .push(package("acme/swept", "1.0.0", &["old.txt", "ro/kept.txt"]));
+    first
+        .packages
+        .push(package("acme/gone", "1.0.0", &["gone.txt"]));
+    let mut second = base;
+    second
+        .packages
+        .push(package("acme/swept", "2.0.0", &["new.txt"]));
+    let o = Options {
+        cache: Some(tmp.join("pun-cache")),
+        ..Options::default()
+    };
+    let store = tmp.join("pun-cache/store/v1");
+    let leftovers = || -> Vec<String> {
+        (std::fs::read_dir(&store)
+            .unwrap()
+            .map(|e| e.unwrap().file_name()))
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".pun-"))
+        .collect()
+    };
+    let fetcher = Fetcher::new(Some(tmp.join("cache")), Auth::default(), true);
+    let read = |dir: &Path| -> Map<String, Value> {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).unwrap()).unwrap()
+    };
+    for script in [true, false] {
+        let mut manifest = read(&tmp);
+        if script {
+            manifest.insert(
+                "scripts".into(),
+                serde_json::json!({"pre-autoload-dump": "true"}),
+            );
+        }
+        let watched = if script {
+            "pre-autoload-dump"
+        } else {
+            "post-autoload-dump"
+        };
+        install(
+            &tmp,
+            &manifest,
+            &first,
+            &fetcher,
+            &o,
+            &|_| None,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert!(tmp.join("vendor/acme/swept/old.txt").exists());
+        let mut seen = 0;
+        install(
+            &tmp,
+            &manifest,
+            &second,
+            &fetcher,
+            &o,
+            &|_| None,
+            &mut |e: &str| {
+                if e == watched {
+                    seen += 1;
+                    assert_eq!(leftovers(), Vec::<String>::new());
+                    assert!(!tmp.join("vendor/acme/gone").exists());
+                    let files: Vec<_> = (std::fs::read_dir(tmp.join("vendor/acme/swept")).unwrap())
+                        .map(|e| e.unwrap().file_name())
+                        .collect();
+                    assert_eq!(files, ["new.txt"]);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, 1);
+        assert_eq!(leftovers(), Vec::<String>::new());
+    }
+
+    // A directory whose files can't be deleted fails the install.
+    let manifest = read(&tmp);
+    install(
+        &tmp,
+        &manifest,
+        &first,
+        &fetcher,
+        &o,
+        &|_| None,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let ro = tmp.join("vendor/acme/swept/ro");
+    std::fs::remove_file(ro.join("kept.txt")).unwrap();
+    std::fs::write(ro.join("kept.txt"), "local").unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = install(
+        &tmp,
+        &manifest,
+        &second,
+        &fetcher,
+        &o,
+        &|_| None,
+        &mut |_| Ok(()),
+    );
+    assert!(failed.is_err());
+    for dir in std::iter::once(ro).chain(leftovers().iter().map(|n| store.join(n).join("ro"))) {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+    }
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
 /// A symlink planted in vendor/ never takes a write or a removal outside it: a stale package below a linked
 /// directory is refused, and a link in place of a generated file or a bin proxy is replaced, not written through.
 #[test]

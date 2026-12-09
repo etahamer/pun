@@ -110,6 +110,10 @@ struct Project<'a> {
     dirs: Dirs,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the install's steps in order, with the deletion it overlaps with the dump"
+)]
 pub fn install(
     base: &Path,
     manifest: &Map<String, Value>,
@@ -166,14 +170,21 @@ pub fn install(
     let before = previous(Path::new(&project.dirs.vendor))?;
     let isolate = o.cache.is_some() && o.link != LinkMode::Hardlink;
     let todo = compare(&packages, &before, isolate, &mut report);
-    remove_stale(&before, &packages, &todo, &project.dirs, &mut report)?;
+    let store = (o.cache.as_deref()).map(|c| Store::new(c, o.link));
+    remove_stale(
+        &before,
+        &packages,
+        &todo,
+        &project.dirs,
+        store.as_ref(),
+        &mut report,
+    )?;
     for p in todo.iter().map(|&i| &packages[i]) {
         if let Some(path) = &p.path {
             confined(&project.dirs.vendor, Path::new(path))
                 .with_context(|| format!("installing {}", p.name()))?;
         }
     }
-    let store = (o.cache.as_deref()).map(|c| Store::new(c, o.link));
     download(
         fetcher,
         store.as_ref(),
@@ -183,6 +194,16 @@ pub fn install(
         env,
         &mut report,
     )?;
+    // The directories of the packages replaced or removed are deleted while the autoloader is written, and before
+    // anything that could see the deletion going on runs: a script, or a plugin in the host.
+    let mut sweep = store.as_ref().map(Store::sweep);
+    let mut finish = || -> Result<()> {
+        if let Some(sweep) = &mut sweep {
+            sweep.finish().context("removing the replaced packages")?;
+        }
+        Ok(())
+    };
+    let quiet_pre_dump = unheard(manifest, &packages, "pre-autoload-dump");
     write_repository(&project, &packages, !o.no_dev, env)?;
     link_bins(&packages, &project.dirs, &mut report)?;
     let repository: Vec<String> = (repository_order(&packages, &before, &todo).into_iter())
@@ -197,16 +218,23 @@ pub fn install(
                 Some(&packages[i])
             })
             .collect();
+        let mut events = |event: &str| {
+            if !(quiet_pre_dump && event == "pre-autoload-dump") {
+                finish()?;
+            }
+            events(event)
+        };
         written = dump_autoloader(
             &project,
             Some(&lock.content_hash),
             &packages,
             &repository,
             o,
-            events,
+            &mut events,
             &mut report,
         )?;
     }
+    finish()?;
     if let (Some(file), Some(inputs)) = (record, inputs) {
         report.fingerprint = Some(Pending {
             file,
@@ -553,12 +581,24 @@ fn confined(vendor: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether `event` reaches nothing that runs outside Pun: no script of the root, and no plugin the host runs.
+fn unheard(manifest: &Map<String, Value>, packages: &[Installed], event: &str) -> bool {
+    let empty = Map::new();
+    let config = (manifest.get("config").and_then(Value::as_object)).unwrap_or(&empty);
+    manifest.get("scripts").and_then(|s| s.get(event)).is_none()
+        && !(packages.iter()).any(|p| {
+            let kind = p.package.get("type").and_then(Value::as_str);
+            plugin_host::hosted(&p.name(), kind, config)
+        })
+}
+
 /// Removes the binaries of the packages that change or go, and the directories of the ones that go.
 fn remove_stale(
     before: &IndexMap<String, LockedPackage>,
     packages: &[Installed],
     todo: &[usize],
     dirs: &Dirs,
+    store: Option<&Store>,
     report: &mut Report,
 ) -> Result<()> {
     let locked: Vec<String> = packages.iter().map(Installed::name).collect();
@@ -575,7 +615,10 @@ fn remove_stale(
                 let dir = normalize(&format!("{}/composer/{dir}", dirs.vendor));
                 if dir.starts_with(&format!("{}/", dirs.vendor)) {
                     confined(&dirs.vendor, Path::new(&dir))?;
-                    remove(Path::new(&dir))?;
+                    match store {
+                        Some(store) => store.discard(Path::new(&dir))?,
+                        None => remove(Path::new(&dir))?,
+                    }
                 }
             }
             report.removed.push(name.clone());
