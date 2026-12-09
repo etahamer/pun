@@ -539,6 +539,32 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
             ));
         }
     }
+    // Mago's stubs give `RecursiveIteratorIterator` the key and value types of the iterator it wraps, which for a
+    // `RecursiveDirectoryIterator` are `string` and `SplFileInfo|string` whatever its flags. PHPStan's
+    // stubs/iterable.stub declares it with one template, the wrapped iterator, and no `Traversable` types, so its
+    // keys and values are `mixed`, from `foreach` and from `key()` and `current()` alike (#269).
+    if let Some(class) = (metadata.class_likes.values_mut()).find(|k| {
+        k.name
+            .as_bytes()
+            .eq_ignore_ascii_case(b"RecursiveIteratorIterator")
+    }) {
+        let offsets = class.template_extended_offsets.values_mut().flatten();
+        let parameters =
+            (class.template_extended_parameters.values_mut()).flat_map(|p| p.values_mut());
+        for t in offsets.chain(parameters) {
+            *t = mago_codex::ttype::get_explicit_mixed();
+        }
+    }
+    for ((class, name), method) in &mut metadata.function_likes {
+        if class
+            .as_bytes()
+            .eq_ignore_ascii_case(b"RecursiveIteratorIterator")
+            && (name.as_bytes().eq_ignore_ascii_case(b"key")
+                || name.as_bytes().eq_ignore_ascii_case(b"current"))
+        {
+            method.return_type_metadata = None;
+        }
+    }
     // Mago's stubs key the rows of `mysqli_result::fetch_assoc()` and `fetch_all()` (and their functions) by
     // `int|string`, where PHPStan's function map keys `fetch_assoc()`'s by column name (`string`) and lists
     // `fetch_all()`'s as plain `array`s.

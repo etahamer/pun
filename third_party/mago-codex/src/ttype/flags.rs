@@ -36,6 +36,8 @@ impl UnionFlags {
     pub const EXPLICIT_NEVER: UnionFlags = UnionFlags(1 << 12);
     /// The explicit bottom also has NonAcceptingNeverType's acceptance contract.
     pub const NON_ACCEPTING_NEVER: UnionFlags = UnionFlags(1 << 13);
+    /// Indicates the type, or a type it was derived from, was declared in a docblock.
+    pub const FROM_DOCBLOCK: UnionFlags = UnionFlags(1 << 14);
 }
 
 impl UnionFlags {

@@ -394,11 +394,19 @@ fn class_constant(names: &ResolvedNames, e: &Expression) -> Option<String> {
     }
 }
 
+/// The app's `.env`, then the `env` of `testbench.yaml`, which Testbench sets afterwards in Laravel's immutable
+/// repository, so a variable the `.env` sets keeps its value.
 fn dot_env(root: &Path) -> HashMap<String, String> {
-    let Ok(text) = std::fs::read_to_string(root.join(".env")) else {
-        return HashMap::new();
-    };
-    text.lines()
+    let text = std::fs::read_to_string(root.join(".env")).unwrap_or_default();
+    let mut env = env_lines(text.lines());
+    for (k, v) in env_lines(super::testbench::env(root).iter().map(String::as_str)) {
+        env.entry(k).or_insert(v);
+    }
+    env
+}
+
+fn env_lines<'a>(lines: impl Iterator<Item = &'a str>) -> HashMap<String, String> {
+    lines
         .filter_map(|line| {
             let line = line.trim();
             let line = line.strip_prefix("export ").unwrap_or(line);

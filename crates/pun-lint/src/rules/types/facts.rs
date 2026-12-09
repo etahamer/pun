@@ -33,7 +33,8 @@ use mago_prelude::Prelude;
 use mago_span::HasSpan;
 use mago_syntax::cst::{
     Access, BinaryOperator, Call, ClassLikeConstantSelector, ClassLikeMemberSelector, Expression,
-    FunctionCall, Node, Program, Sequence, Trivia, TriviaKind, UnaryPrefixOperator, Variable,
+    FunctionCall, Literal, Node, Program, Sequence, Trivia, TriviaKind, UnaryPrefixOperator,
+    Variable,
 };
 use mago_syntax::parser::parse_file;
 use rayon::prelude::*;
@@ -232,13 +233,17 @@ impl Scanned {
             method.return_type_declaration_metadata = None;
             method.return_type_metadata = None;
         }
+        let mut names: Vec<Vec<u8>> = (names.iter())
+            .map(|(_, _, name, _)| name.to_ascii_lowercase())
+            .collect();
+        if kind == FileType::Host {
+            names.extend(string_class_names(program));
+        }
         Self {
             id: file.id,
             native,
             documented,
-            names: (names.iter())
-                .map(|(_, _, name, _)| name.to_ascii_lowercase())
-                .collect(),
+            names,
         }
     }
 
@@ -1285,6 +1290,34 @@ fn from_this(expr: &Expression<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+/// The class names a project file writes in plain strings (`'App\\Models\\User'`), lowercased: PHP autoloads them
+/// when the string reaches `class_exists()` or a rule that reads them (Rector's `StringClassNameToClassConstantRector`
+/// does), so the walk loads them like the names in the code (#285). Only the project's own files: vendor code holds
+/// many such strings, and following them would load much of `vendor/` for no rule.
+fn string_class_names<'a>(program: &'a Program<'a>) -> Vec<Vec<u8>> {
+    let mut found = Vec::new();
+    any_node(Node::Program(program), &mut |node| {
+        if let Node::Literal(Literal::String(s)) = node
+            && let Some(value) = s.value
+        {
+            let name = value.strip_prefix(b"\\").unwrap_or(value);
+            if name.contains(&b'\\') && is_class_name(name) {
+                found.push(name.to_ascii_lowercase());
+            }
+        }
+    });
+    found
+}
+
+/// Whether `name` is a qualified PHP class name: segments of a letter, `_` or non-ASCII byte followed by those or
+/// digits, joined by `\`.
+fn is_class_name(name: &[u8]) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    name.split(|b| *b == b'\\').all(|segment| {
+        segment.first().is_some_and(|b| !b.is_ascii_digit()) && segment.iter().all(|b| word(*b))
+    })
 }
 
 fn any_node<'a>(node: Node<'a, 'a>, f: &mut impl FnMut(Node<'a, 'a>)) {

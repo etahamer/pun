@@ -1,23 +1,88 @@
-# Mago analyzer 1.62.0: maintained patches
+# Mago analyzer 1.65.1: maintained patches
 
 ## Source
 
 This directory contains the library source and normalized manifest from the published
-`mago-analyzer` 1.62.0 package. The package's `.cargo_vcs_info.json` identifies upstream
-revision `a3b664d613131d9df140c51977c1e3fc633d3baa`, directory `crates/analyzer`:
+`mago-analyzer` 1.65.1 package. The package's `.cargo_vcs_info.json` identifies upstream
+revision `899c01112212046842f3e83dc4503d1f1c068215`, directory `crates/analyzer`:
 
-<https://github.com/carthage-software/mago/tree/a3b664d613131d9df140c51977c1e3fc633d3baa/crates/analyzer>
+<https://github.com/carthage-software/mago/tree/899c01112212046842f3e83dc4503d1f1c068215/crates/analyzer>
 
 The crates.io package checksum is
-`e15b8f988c15b79275b75d4b7a28a1d57f8dd9819fe91e16ff2727ce4a8b53d1`.
+`ca2def3092caea5351418e376f3604af24402ff3982574a25fe9d075079810ba`.
 `LICENSE-MIT` and `LICENSE-APACHE` come from the same upstream revision.
 
 The copy excludes registry bookkeeping, the package lockfile, upstream test fixtures,
 and benchmarks. The manifest removes those test targets and their development dependencies,
 except `indoc`, which the inline loop-convergence tests need.
-Every sibling `mago-*` dependency remains pinned to `=1.62.0`.
+Every sibling `mago-*` dependency remains pinned to `=1.65.1`.
 The root manifest patches `mago-analyzer` and `mago-codex`, excluding both directories from Pun's workspace members.
 
+
+
+## Superseded by upstream 1.65.0
+
+These patches, or the named parts of them, were removed in the 1.65.0 merge because upstream now ships the behaviour.
+
+- "`=== []` narrows to the empty array": upstream's `get_empty_array_equality_assertions()` asserts `IsIdentical`
+  of `array{}`. `crates/pun-analyse/tests/empty_array_identity.rs` still covers it.
+- `statement/function_like/mod.rs` `with_inferred_type_parameters()`: Pun already accepts the inferred type's
+  arguments through `is_contained_by_with_erased_template_arguments()`, so the helper is deleted.
+- `statement/try.rs`: upstream's `pre_try_clauses` does what Pun's "when a catch does not leave, the clauses after the
+  try statement are those that held before it" already does; Pun's version stays.
+
+## Mago 1.65.0 changes rejected for PHPStan parity
+
+- `assertion.rs` `get_typed_value_equality_assertions()`: upstream's guard on the other operand's assertion
+  (`var_type != other_value_type && !has_single_value()`) and its `IsEqual` branch. Pun specifies both operands, as
+  `specifyTypesForIdentical`.
+- `assertion.rs`: the `psl\` special-function assertions stay deleted, with upstream's named-argument changes to them.
+- `expression/binary/logical.rs`: `false && x` and `true || x` analyse the dead operand in a throwaway scope
+  upstream; Pun keeps analysing it in the real right-hand scope so its assignments survive.
+- `expression/call/method_call.rs`: the null receiver on a nullsafe call's skip edge. "Nullsafe calls restore shallow
+  receiver devices" already merges the short circuit with the scope from before the receiver.
+- `expression/call/mod.rs`: the per-target locals reset and merge stays out ("Invocation operands have one physical
+  evaluation").
+- `expression/closure.rs`: upstream's `widen_by_reference_type()` rename; Pun deleted the function.
+- `expression/instantiation.rs`: the `self` in a final class counting as `static`.
+- `invocation/post_process.rs`: `array_multisort()` reordering and renumbering every array (cfe3941). PHPStan's
+  signature passes neither array by reference, so the arguments keep their types; `multisorted()` is deleted.
+- `invocation/analyzer.rs`: the unpacked-argument template inference moved before closure typing, as upstream, but
+  without its second `analyze_and_store_argument_type()` call (unpacks are evaluated once, in written order).
+- `resolver/method.rs` `has_incomplete_hierarchy()`: an unknown receiver class counts as an incomplete hierarchy
+  upstream, which makes the call `mixed`. PHPStan reports `class.notFound` and types the call `*ERROR*`, so only a
+  known class with an incomplete hierarchy counts; upstream's intersection members are kept.
+- `resolver/property.rs`: magic `__get`/`__set` typing. Pun leaves the property `mixed`, so the
+  `NonDocumentedProperty` report stays unconditional.
+- `statement/function_like/mod.rs`: the closure parameter's final type keeps Pun's intersection
+  (`enterAnonymousFunctionWithoutReflection`).
+
+## Mago 1.65.0 merge adaptations
+
+- Upstream's new `from_docblock` flag (`with_from_docblock()`, `docblock_variant()`) is added next to Pun's code in
+  `expression/array_access.rs`, `assignment/mod.rs`, `binary/*`, `invocation/return_type_fetcher.rs`,
+  `resolver/property.rs` (in `declared_type_impl()`, when the decided type differs from the native one) and
+  `statement/function_like/mod.rs` (recomputed after Pun's decideType clamp).
+- `utils/docblock.rs`: upstream's `excluded: &[Word]` replaces `exclude_variable: Option<Word>`; Pun's
+  `native_assignment` stays the last parameter, and upstream's destructuring call passes `false`.
+- `utils/conditional.rs`: upstream removed `entry_clauses`. `statement/if.rs`: `if_scope.negated_clauses` is
+  upstream's `SaturatedClauses`; Pun's removal of the clauses a transferred variable reconciled rebuilds it from a
+  `Vec<Rc<Clause>>`.
+- `expression/call/mod.rs`: upstream's rule that a call with several targets keeps only the assertions every
+  returning target makes (`or_assertion_maps()`) runs in Pun's two invocation loops.
+- `expression/assignment/array_assignment.rs`, `plugin/libraries/stdlib/array/array_map.rs` and
+  `reconciler/simple_assertion_reconciler.rs`: upstream's new `TList` and `TKeyedArray` literals carry Pun's
+  `callable` field, and keyed items are Pun's `KnownItems`.
+- `reconciler/simple_negated_assertion_reconciler.rs`: upstream's split of a non-closure callable uses Pun's
+  `get_callable_array_shape()`, a keyed array carrying the callable, in place of upstream's intersection.
+- `reconciler/assertion_reconciler.rs`: Pun's `is_only_accepted` and `contained_only_through_requirement` guards stay,
+  and the contained type is no longer swapped for the replacement, as upstream.
+- `reconciler/mod.rs`: upstream's missing-key `continue` arm keeps Pun's `!callable_array` guard.
+- `resolver/method.rs`: upstream's `inside_isset` save and restore wraps the receiver in Pun's
+  `resolve_method_targets_after_receiver()` split.
+- `expression/partial_application/method_partial_application.rs`: an empty first-class callable result with no
+  external target stays `Closure`; otherwise it goes through upstream's `combine_partial_application_closures()`.
+- `invocation/resolver.rs`: a late-static conditional return builds its union with `TUnion::from_vec()`.
 
 ## Superseded by upstream 1.62.0
 
@@ -3806,6 +3871,14 @@ and of a mixed and a type that may be an array but is otherwise only scalars tha
 `invocation/post_process.rs` `coalesce_argument_assertions()`: as TypeSpecifier::create() in a true context, a
 `$left ?? $right` argument of a function with `@phpstan-assert-if-true` whose right side the asserted type can never be
 specifies `$left`. `isArray($options['multipart'] ?? null)` narrows `$options['multipart']` to an array.
+A negative assertion counts too when the right side is all it rules out: `!=null` (Larastan's `filled($a['k'] ?? null)`,
+`IsNotIdentical(null)`) or `!null`. Narrowing an offset fetch sets the offset, as setExistingOffsetValueType(): each
+constant key of the left side's fetch chain is a `HasNonnullEntryForKey` on its array, so `is_string($a['n']['s'] ??
+null)` makes `$a` have `n`. Only a shape gets the key: on an `array<K, V>` the `hasOffsetValue()` it would add does not
+survive two such calls remembered in variables (`$h = is_string($a['h'] ?? null) ? ... : null;` twice, then
+`$h === null || $b === null` returning) and the array turns `never`, so that level keeps its type. This also applies when `get_argument_for_parameter()` already
+resolves the argument to the left side's id, which resolve_invocation_assertion() narrows but whose offsets it does not
+set; in that case only the offsets are added.
 
 ## foreach over $this
 
@@ -4854,16 +4927,6 @@ key is narrowed to the array's key type, with its string form when the key may b
 string). Upstream also added `float` and `bool`, since PHP casts them to an offset, so a mixed key read the array back
 with `bool|float|int|string` and `$byCode[$row['code']]` was a possibly invalid key (shipfastlabs/pun#241).
 
-## `=== []` narrows to the empty array
-
-`assertion.rs` `get_empty_array_equality_assertions()`: a strict comparison with `[]` asserts the value is identical
-to `array{}` instead of upstream's `EmptyCountable`, which is `count($x) === 0`'s assertion and keeps a `Countable`
-(added for `mixed`). Only the empty array is identical to `[]`, and PHPStan's `TypeSpecifier` specifies the
-`ConstantArrayType` itself, so after `$ids = $defaults['ids'] ?? []` the true branch of `$ids === []` is `array{}`, not
-`array{}|Countable`, and `$ids[] = $id` is no offset access on `Countable` (shipfastlabs/pun#270). The false branch
-(`IsNotIdentical` of the empty array) still makes an array non-empty.
-`crates/pun-analyse/tests/empty_array_identity.rs` covers it against PHPStan 2.3.5.
-
 ## A remembered function call narrowed by a disjunction
 
 `expression/call/function_call.rs`: the assertions remembered for a function call are applied clause by clause, each
@@ -4940,3 +5003,27 @@ given an open `array-key => mixed` tail, so `@template T of array{id: int}` call
 that input instead of falling back to the bound, and `list<T>` keeps the argument's rows. A missing or mistyped bound key
 still fails the check. `crates/pun-analyse/tests/fixtures/coverage/template-shape-bounds/` compares the inferred types
 and the errors of a missing and a mistyped key with PHPStan 2.3.5.
+
+## Remembered static calls
+
+`utils/expression/mod.rs` `get_remembered_static_method_call_id()` gives a `Name::method()`, `self::`, `static::` or
+`parent::` call an id, the class as written (its resolved name, or the keyword), `::`, the method and the arguments'
+part of `remembered_arguments()`, and `expression/call/static_method_call.rs` remembers the call under it when every
+method it calls is without side effects, as TypeSpecifier::callIsNotPure() treats a StaticCall like a MethodCall, an
+instance method's `parent::method()` too. A check on such a call narrowed only that expression before: `Html::to($c) !== null` left a later
+`Html::to($c)` `string|null`. A write to an argument forgets it through `remembered_call_reads()`, as for function
+calls; a call on a class-string variable keeps no id, and PHPStan does not remember it either.
+`narrow_remembered_call()` in `expression/call/mod.rs` is the narrowing by the remembered assertions that function
+calls, method calls and static calls share. `crates/pun-analyse/tests/remembered_static_calls.rs` covers it against
+PHPStan 2.3.5, and `StrictComparisonOfDifferentTypesRuleTest::testRememberedPossiblyImpureValues` at level 4 leaves
+`gaps.txt`.
+
+## Benevolent template bounds
+
+`invocation/template_inference.rs` `infer_templates_from_input_and_container_types()` builds the bound of a bare
+template from the input's members that no member of the container absorbed, with `TUnion::from_vec()`, which drops
+the benevolent flags. PHPStan's `TemplateTypeTrait::inferTemplateTypes()` binds the template to the received type
+itself, so the bound keeps both ignore flags when the input is benevolent and every member is left: `max(0, $a + $b)`
+with mixed operands is `(array|float|int)`, which passes to an `int` parameter, where it was `array|float|int`. A bound
+of only some members stays a plain union, as PHPStan's filtered `TypeCombinator::union()` is.
+`crates/pun-analyse/tests/benevolent_template_bounds.rs` covers it against PHPStan 2.3.5.

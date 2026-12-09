@@ -27,9 +27,168 @@ pub(crate) struct Globals {
     /// Run in this directory instead of the current one.
     #[arg(short = 'd', long, value_name = "DIR", global = true)]
     pub(crate) working_dir: Option<PathBuf>,
-    /// Ask no questions: `run-script` without a script name is then an error, `exec` without a binary lists them.
+    #[command(flatten)]
+    pub(crate) common: Common,
+}
+
+/// The global options of Composer's `Application` that every Composer command takes, besides `-d`, `--no-plugins`
+/// and `--no-scripts`.
+#[derive(clap::Args, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one bool per command-line flag"
+)]
+pub(crate) struct Common {
+    /// Ask no questions (also without a terminal, under -q, or with `COMPOSER_NO_INTERACTION`).
     #[arg(short = 'n', long, global = true)]
     pub(crate) no_interaction: bool,
+    /// Print only errors: no progress, and nothing the scripts print.
+    #[arg(short = 'q', long, global = true)]
+    pub(crate) quiet: bool,
+    /// More detail (-v, -vv, -vvv); the scripts get it as `SHELL_VERBOSITY`.
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count, global = true)]
+    pub(crate) verbose: u8,
+    /// Colour the output.
+    #[arg(long, global = true)]
+    pub(crate) ansi: bool,
+    /// Don't colour the output.
+    #[arg(long, global = true)]
+    pub(crate) no_ansi: bool,
+    /// Use no cache: neither Composer's (the scripts get `COMPOSER_CACHE_DIR=/dev/null`, as Composer sets it) nor
+    /// Pun's store.
+    #[arg(long, global = true)]
+    pub(crate) no_cache: bool,
+    /// Accepted as Composer takes it; Pun always reports the time a command took.
+    #[arg(long, global = true)]
+    pub(crate) profile: bool,
+}
+
+/// The run's global options, set once by [`Common::apply`].
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SILENCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INTERACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static NO_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COLOR: std::sync::Mutex<ColorChoice> = std::sync::Mutex::new(ColorChoice::Auto);
+/// The real stderr and stdout while `-q` points them at /dev/null.
+static SAVED: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+impl Common {
+    /// Applies the options to the whole run, as Composer's `Application` does before the command starts: `-q` (or
+    /// `SHELL_VERBOSITY=-1`) makes the run quiet (see [`silence`]) and implies `-n`; `SHELL_VERBOSITY` is set for the
+    /// scripts from `-q`/`-v`; `--no-cache` sets `COMPOSER_CACHE_DIR=/dev/null`.
+    pub(crate) fn apply(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        // Symfony's `Application::configureIO`.
+        let mut verbosity: i32 = std::env::var("SHELL_VERBOSITY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        if self.quiet {
+            verbosity = -1;
+        } else if self.verbose > 0 {
+            verbosity = i32::from(self.verbose.min(3));
+        }
+        let quiet = verbosity <= -1;
+        let no_tty = !std::io::IsTerminal::is_terminal(&std::io::stdin());
+        let no_interaction =
+            (std::env::var("COMPOSER_NO_INTERACTION")).is_ok_and(|v| !v.is_empty());
+        if quiet || self.no_interaction || no_interaction || no_tty {
+            INTERACTIVE.store(false, Relaxed);
+        }
+        if self.ansi {
+            *COLOR.lock().expect("the colour") = ColorChoice::Always;
+        } else if self.no_ansi {
+            *COLOR.lock().expect("the colour") = ColorChoice::Never;
+        }
+        // SAFETY: this runs before Pun starts any thread that reads the environment.
+        unsafe {
+            std::env::set_var("SHELL_VERBOSITY", verbosity.to_string());
+            if self.no_cache {
+                std::env::set_var("COMPOSER_CACHE_DIR", "/dev/null");
+            }
+        }
+        if self.no_cache {
+            NO_CACHE.store(true, Relaxed);
+        }
+        if quiet {
+            QUIET.store(true, Relaxed);
+        }
+        if verbosity > 0 {
+            VERBOSE.store(true, Relaxed);
+        }
+    }
+}
+
+/// Under -q, points stdout and stderr at /dev/null for the rest of the run (until [`unquiet`]): Pun's own report,
+/// and what the scripts print, as Composer prints neither under -q.
+pub(crate) fn silence() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !QUIET.load(Relaxed) || SILENCED.swap(true, Relaxed) {
+        return;
+    }
+    // SAFETY: plain descriptor calls; a failed `open` or `dup` leaves the streams as they are.
+    unsafe {
+        let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+        let (out, err) = (libc::dup(1), libc::dup(2));
+        if null >= 0 && out >= 0 && err >= 0 {
+            libc::dup2(null, 1);
+            libc::dup2(null, 2);
+            libc::close(null);
+            *SAVED.lock().expect("the streams") = Some((out, err));
+        }
+    }
+}
+
+/// Puts stdout and stderr back after `-q`, for the error a failed run still prints, as Composer prints it under -q.
+pub(crate) fn unquiet() {
+    if let Some((out, err)) = SAVED.lock().expect("the streams").take() {
+        // SAFETY: `out` and `err` are the descriptors `apply` saved.
+        unsafe {
+            libc::dup2(out, 1);
+            libc::dup2(err, 2);
+            libc::close(out);
+            libc::close(err);
+        }
+    }
+}
+
+/// `-q`: Composer prints only errors, and the scripts' warnings it prints at that level.
+pub(crate) fn quiet() -> bool {
+    QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `-v` and up: a script's command is printed with its event's name.
+pub(crate) fn verbose() -> bool {
+    VERBOSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether Composer would ask questions: not under -n or -q, nor without a terminal.
+pub(crate) fn interactive() -> bool {
+    INTERACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--ansi` or `--no-ansi`, else the terminal decides.
+pub(crate) fn color() -> ColorChoice {
+    *COLOR.lock().expect("the colour")
+}
+
+/// Pun's own cache directory, unless `--no-cache`.
+pub(crate) fn pun_cache() -> Option<PathBuf> {
+    if NO_CACHE.load(std::sync::atomic::Ordering::Relaxed) {
+        None
+    } else {
+        pun_config::cache_dir()
+    }
+}
+
+/// Composer's cache directory, unless `--no-cache`.
+pub(crate) fn composer_cache() -> Option<PathBuf> {
+    if NO_CACHE.load(std::sync::atomic::Ordering::Relaxed) {
+        None
+    } else {
+        composer_dirs().map(|(_, cache)| cache)
+    }
 }
 
 #[derive(clap::Subcommand)]
@@ -82,6 +241,15 @@ struct DumpArgs {
     /// Write no `platform_check.php`.
     #[arg(long)]
     ignore_platform_reqs: bool,
+    /// Build the autoloader and report it, but write nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Exit 1 when a class breaks the PSR-0 or PSR-4 rules; needs -o or -a.
+    #[arg(long)]
+    strict_psr: bool,
+    /// Exit 2 when a class is found in more than one file, or two paths differ only in case; needs -o or -a.
+    #[arg(long)]
+    strict_ambiguous: bool,
 }
 
 #[derive(clap::Args)]
@@ -109,12 +277,19 @@ struct RunArgs {
     /// Skip the Composer plugins.
     #[arg(long)]
     no_plugins: bool,
+    /// Load no scripts, so none is defined to run.
+    #[arg(long)]
+    no_scripts: bool,
 }
 
 /// `pun composer <script>`: a script's own command, with the options Composer's `ScriptAliasCommand` and its global
 /// options give it.
 #[derive(clap::Parser)]
 #[command(name = "pun composer")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one bool per command-line flag"
+)]
 struct ScriptCommand {
     #[command(flatten)]
     globals: Globals,
@@ -131,6 +306,9 @@ struct ScriptCommand {
     /// Skip the Composer plugins.
     #[arg(long)]
     no_plugins: bool,
+    /// Load no scripts, so none is defined to run.
+    #[arg(long)]
+    no_scripts: bool,
 }
 
 impl ScriptCommand {
@@ -164,13 +342,19 @@ impl ScriptCommand {
     }
 }
 
+impl ComposerArgs {
+    pub(crate) fn common(&self) -> &Common {
+        &self.globals.common
+    }
+}
+
 pub(crate) fn run(a: ComposerArgs) -> Result<Exit> {
     let globals = a.globals;
     match a.cmd {
         ComposerCmd::DumpAutoload(d) => dump(&d, &globals),
         ComposerCmd::RunScript(r) => {
             let project = project(globals.working_dir.as_ref(), false)?;
-            run_script(&project, &r, &globals, true)
+            run_script(&project, &r, true)
         }
         ComposerCmd::Exec(e) => crate::exec::run(&e, &globals),
         ComposerCmd::Other(args) => {
@@ -183,8 +367,8 @@ pub(crate) fn run(a: ComposerArgs) -> Result<Exit> {
                 .ok()
                 .and_then(|p| command_script(&p, name).map(|script| (p, script)));
             if let Some((project, script)) = found {
-                let mut c = parsed.unwrap_or_else(|e| e.exit());
-                c.globals.no_interaction |= globals.no_interaction;
+                let c = parsed.unwrap_or_else(|e| e.exit());
+                c.globals.common.apply();
                 let run = RunArgs {
                     script: Some(script),
                     args: c.args,
@@ -193,8 +377,9 @@ pub(crate) fn run(a: ComposerArgs) -> Result<Exit> {
                     no_dev: c.no_dev,
                     list: false,
                     no_plugins: c.no_plugins,
+                    no_scripts: c.no_scripts,
                 };
-                return run_script(&project, &run, &c.globals, false);
+                return run_script(&project, &run, false);
             }
             bail!("`pun composer {name}` is not built yet; Pun does not run the Composer CLI")
         }
@@ -370,21 +555,23 @@ fn command_script(project: &Project, name: &str) -> Option<String> {
 }
 
 /// Runs `r.script`; `echo` prints each command first, as `run-script` does and a script's own command doesn't.
-fn run_script(project: &Project, r: &RunArgs, globals: &Globals, echo: bool) -> Result<Exit> {
+fn run_script(project: &Project, r: &RunArgs, echo: bool) -> Result<Exit> {
     if r.list {
         list_scripts(project);
         return Ok(Exit::Success);
     }
     let script = match &r.script {
         Some(s) => s.clone(),
-        None if globals.no_interaction => bail!("Missing required argument \"script\""),
+        None if !interactive() => bail!("Missing required argument \"script\""),
         None => match pick(project)? {
             Some(s) => s,
             None => bail!("Missing required argument \"script\""),
         },
     };
-    let defined = (project.manifest.get("scripts").and_then(Value::as_object))
-        .is_some_and(|s| s.contains_key(&script));
+    // Composer loads no scripts under --no-scripts.
+    let defined = !r.no_scripts
+        && (project.manifest.get("scripts").and_then(Value::as_object))
+            .is_some_and(|s| s.contains_key(&script));
     if !defined {
         bail!("Script \"{script}\" is not defined in this package");
     }
@@ -402,10 +589,11 @@ fn run_script(project: &Project, r: &RunArgs, globals: &Globals, echo: bool) -> 
         r.dev || !r.no_dev,
         true,
         !r.no_plugins,
-        composer_dirs().map(|(_, cache)| cache).as_deref(),
+        composer_cache().as_deref(),
         &|k| std::env::var(k).ok(),
     );
     events.echo(echo);
+    events.verbosity(quiet(), verbose());
     if let Some(seconds) = timeout {
         events.timeout(seconds);
     }
@@ -419,6 +607,7 @@ pub(crate) fn finish(result: pun_packages::error::Result<()>, color: bool) -> Re
         Ok(()) => Ok(Exit::Success),
         Err(e) => match e.script_code() {
             Some(code) => {
+                unquiet();
                 let mut lines = vec![e.to_string()];
                 let mut cause = std::error::Error::source(&e);
                 while let Some(c) = cause {
@@ -515,13 +704,41 @@ fn list_scripts(project: &Project) {
 }
 
 fn dump(d: &DumpArgs, globals: &Globals) -> Result<Exit> {
+    silence();
     let project = project(globals.working_dir.as_ref(), false)?;
+    // `DumpAutoloadCommand::execute`.
+    let config = |k: &str| {
+        (project.manifest.get("config"))
+            .and_then(|c| c.get(k))
+            .and_then(Value::as_bool)
+            == Some(true)
+    };
+    let optimized = d.optimize
+        || d.classmap_authoritative
+        || config("optimize-autoloader")
+        || config("classmap-authoritative");
+    let strict_psr = d.strict_psr || config("strict-psr-autoloader");
+    if strict_psr && !optimized {
+        bail!(
+            "--strict-psr mode only works with optimized autoloader, use --optimize or --classmap-authoritative if you want a strict return value."
+        );
+    }
+    if d.strict_ambiguous && !optimized {
+        bail!(
+            "--strict-ambiguous mode only works with optimized autoloader, use --optimize or --classmap-authoritative if you want a strict return value."
+        );
+    }
+    if d.dev && d.no_dev {
+        bail!("You can not use both --no-dev and --dev as they conflict with each other.");
+    }
     let options = Options {
+        dry_run: d.dry_run,
+        strict_ambiguous: d.strict_ambiguous,
         scan: scan(d.optimize, d.classmap_authoritative),
         apcu: apcu(d.apcu, d.apcu_prefix.as_ref()),
         no_plugins: d.no_plugins,
         ignore_platform: IgnorePlatform::new(d.ignore_platform_req.clone(), d.ignore_platform_reqs),
-        cache: pun_config::cache_dir(),
+        cache: pun_cache(),
         ..Options::default()
     };
     let dev = if d.dev {
@@ -548,7 +765,7 @@ fn dump(d: &DumpArgs, globals: &Globals) -> Result<Exit> {
         dev,
         &mut events,
     )?;
-    let look = Look::stderr(ColorChoice::Auto);
+    let look = Look::stderr(color());
     let ok = look.paint(Role::Ok, look.glyph("✔", "+"));
     let warn = look.paint(Role::Warning, look.glyph("⚠", "!"));
     let noun = if report.classes == 1 {
@@ -560,11 +777,20 @@ fn dump(d: &DumpArgs, globals: &Globals) -> Result<Exit> {
     for w in &report.warnings {
         eprintln!(" {warn} {w}");
     }
+    let violations = (report.warnings.iter())
+        .filter(|w| w.contains(" does not comply with "))
+        .count();
     if report.missing {
         eprintln!(
             " {warn} Not all dependencies are installed: run `pun install` to install the missing ones"
         );
         return Ok(Exit::Failure);
+    }
+    if strict_psr && violations > 0 {
+        return Ok(Exit::Failure);
+    }
+    if d.strict_ambiguous && report.ambiguous > 0 {
+        return Ok(Exit::RunError);
     }
     Ok(Exit::Success)
 }
