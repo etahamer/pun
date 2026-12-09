@@ -3,7 +3,7 @@ title: pun update
 description: Update dependencies.
 ---
 
-Update every package, or only the ones named, then install them. The lock matches `composer update`.
+Update every package, or only the ones named, then install them. The lock matches `composer update`. Also runs as `pun u`, `pun upgrade` and `pun composer update`.
 
 ## Usage
 
@@ -29,6 +29,14 @@ pun update --dry-run
 | `--prefer-stable` | Prefer stable versions. |
 | `--dry-run` | Show the changes, write nothing. |
 | `--no-install` | Write the lock, leave `vendor/` alone. |
+| `--with=<package:constraint>` | A temporary constraint for this update, without editing `composer.json`. Must fit the constraint `composer.json` has. Repeatable. `pun update vendor/name:^1.2` does the same. |
+| `--patch-only` | Only take patch releases of the locked packages. |
+| `--lock` | Keep every locked package; only refresh the lock. `pun update lock` does the same. |
+| `--root-reqs` | Update only the packages `composer.json` requires. |
+| `-i`, `--interactive` | Pick the packages to update from a list. Needs a terminal. |
+| `--bump-after-update[=dev\|no-dev]` | Afterwards, raise `composer.json`'s constraints to the installed versions, as `composer bump`. Also `config.bump-after-update`. |
+| `--no-cooldown` | Turn off the cooldown policy for this run. |
+| `--no-audit` | Accepted. Pun runs no audit. |
 
 Update also takes every [`pun install`](/docs/commands/install#options) option.
 
@@ -45,4 +53,5 @@ Update also takes every [`pun install`](/docs/commands/install#options) option.
 | Code | Meaning |
 | --- | --- |
 | 0 | Updated, or nothing to change. |
+| 1 | `--bump-after-update --dry-run` would change `composer.json`. |
 | 2 | No `composer.json`, requirements that clash, or a failed install. |
