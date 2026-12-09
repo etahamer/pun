@@ -4,7 +4,7 @@ use crate::render::{Look, Role};
 use anyhow::{Context, Result, bail};
 use pun_packages::fetch::{self, composer_dirs};
 use pun_packages::lock::Lock;
-use pun_packages::manifest_edit::{json_remove, json_set, name_version_pairs};
+use pun_packages::manifest_edit::{BumpScope, bump, json_remove, json_set, name_version_pairs};
 use pun_packages::resolver::pool::Transitive;
 use pun_packages::resolver::{self, Options, Resolution, explain, locker, platform, repos};
 use pun_packages::version::{IgnorePlatform, compare, is_platform, name_matches, normalize};
@@ -196,6 +196,26 @@ impl RemoveArgs {
     }
 }
 
+impl ResolveArgs {
+    /// The options Composer's environment variables turn on where the flag isn't given (`BaseCommand::initialize`):
+    /// `COMPOSER_PREFER_STABLE`, `COMPOSER_PREFER_LOWEST`, `COMPOSER_MINIMAL_CHANGES`, `COMPOSER_WITH_DEPENDENCIES` and
+    /// `COMPOSER_WITH_ALL_DEPENDENCIES`, each truthy as PHP's `(bool)`. Composer's `remove` has only
+    /// `--minimal-changes` and `--with-all-dependencies` of these, so the others don't apply to it. The install
+    /// options' variables apply too ([`InstallArgs::apply_env`]).
+    pub(crate) fn apply_env(&mut self, install: &mut InstallArgs, remove: bool) {
+        let env = |k: &str| std::env::var(k).ok();
+        install.apply_env(&env);
+        let on = |k: &str| pun_packages::php::truthy(env(k).as_deref());
+        self.minimal_changes |= on("COMPOSER_MINIMAL_CHANGES");
+        self.with_all_dependencies |= on("COMPOSER_WITH_ALL_DEPENDENCIES");
+        if !remove {
+            self.prefer_stable |= on("COMPOSER_PREFER_STABLE");
+            self.prefer_lowest |= on("COMPOSER_PREFER_LOWEST");
+            self.with_dependencies |= on("COMPOSER_WITH_DEPENDENCIES");
+        }
+    }
+}
+
 /// What one resolution is asked for.
 #[derive(Default)]
 pub(crate) struct Plan {
@@ -206,6 +226,8 @@ pub(crate) struct Plan {
     pub(crate) dry_run: bool,
     /// `--with` and `--patch-only`'s temporary constraints.
     pub(crate) temporary: Vec<(String, pun_packages::constraint::Constraint)>,
+    /// `update`'s bump after a successful update (`--bump-after-update`, else `config.bump-after-update`).
+    pub(crate) bump: Option<BumpScope>,
 }
 
 /// A manifest edit, written once the update resolves.
@@ -223,6 +245,7 @@ pub(crate) fn run(mut a: UpdateArgs) -> Result<Exit> {
     if a.no_suggest {
         eprintln!(" ! --no-suggest has no effect");
     }
+    a.resolve.apply_env(&mut a.install, false);
     let mut project = project(a.install.working_dir.as_ref(), false)?;
     // `UpdateCommand::execute`, in its order: the temporary constraints, then the package list.
     let mut reqs = with_requirements(&a.with)?;
@@ -292,31 +315,17 @@ pub(crate) fn run(mut a: UpdateArgs) -> Result<Exit> {
         resolve: a.resolve,
         dry_run: a.dry_run,
         temporary,
+        // `UpdateCommand`: no bump after `--lock`; `--bump-after-update` wins over the config.
+        bump: if mirrors {
+            None
+        } else if let Some(flag) = &a.bump_after_update {
+            BumpScope::from_config(Some(&Value::String(flag.clone())))
+        } else {
+            bump_config(&project.manifest)?
+        },
         ..Plan::default()
     };
-    let old = project.lock.clone();
-    let code = update_and_install(&mut project, &plan, &a.install, started)?;
-    if code != Exit::Success || mirrors {
-        return Ok(code);
-    }
-    let bump = a.bump_after_update.clone().or_else(|| {
-        match (project.manifest.get("config")).and_then(|c| c.get("bump-after-update")) {
-            Some(Value::Bool(true)) => Some("all".into()),
-            Some(Value::String(s)) => Some(s.clone()),
-            _ => None,
-        }
-    });
-    match (bump, &project.lock) {
-        (Some(bump), Some(new)) => {
-            let updated = updated_packages(old.as_ref(), new);
-            if updated.is_empty() {
-                return Ok(code);
-            }
-            eprintln!("Bumping dependencies");
-            bump_requirements(&mut project, &bump, a.dry_run, &updated)
-        }
-        _ => Ok(code),
-    }
+    update_and_install(&mut project, &plan, &a.install, started)
 }
 
 /// `BaseCommand::formatRequirements`: `vendor/name:constraint` pairs, each with a constraint.
@@ -481,272 +490,6 @@ fn pick_interactively(project: &mut Project, a: &UpdateArgs) -> Result<Vec<Strin
     Ok(chosen)
 }
 
-/// The packages an update installs or changes (the lock transaction's install and update operations), by name.
-fn updated_packages(old: Option<&Lock>, new: &Lock) -> Vec<String> {
-    (new.all())
-        .filter(|p| {
-            !(old.into_iter().flat_map(Lock::all)).any(|o| {
-                o.name() == p.name() && o.version() == p.version() && o.reference() == p.reference()
-            })
-        })
-        .map(pun_packages::lock::LockedPackage::name)
-        .collect()
-}
-
-/// The packages `bump` raises the constraints to: the lock just resolved (also in a dry run, as Composer keeps it in
-/// memory); without a lock file, one on disk that is fresh, else what vendor/ has installed. `None` when that lock is
-/// out of date, which Composer's `bump` refuses.
-fn bump_source(project: &Project, lock_enabled: bool) -> Result<Option<Lock>> {
-    let lock = if lock_enabled {
-        project.lock.clone()
-    } else {
-        Lock::read(&project.root)?
-    };
-    if let Some(lock) = lock {
-        if !lock_enabled && lock.content_hash != pun_packages::lock::content_hash(&project.manifest)
-        {
-            eprintln!(
-                "The lock file is not up to date with the latest changes in composer.json. Run the appropriate `update` to fix that before you use the `bump` command."
-            );
-            return Ok(None);
-        }
-        return Ok(Some(lock));
-    }
-    let base = project.root.to_string_lossy();
-    let vendor = pun_packages::install::dirs(&base, &project.manifest).vendor;
-    Ok(Some(Lock {
-        content_hash: String::new(),
-        settings: Map::new(),
-        packages: pun_packages::installed::read_installed(Path::new(&vendor))?,
-        packages_dev: vec![],
-    }))
-}
-
-/// `BumpCommand::doBump` after an update: raises the lower bound of each requirement of an updated package to the
-/// version the lock has, in `require` (unless `dev`), `require-dev` (unless `no-dev`), then refreshes the lock's
-/// content-hash. A dry run writes nothing and exits 1 when something would change.
-fn bump_requirements(
-    project: &mut Project,
-    bump: &str,
-    dry_run: bool,
-    updated: &[String],
-) -> Result<Exit> {
-    let path = project.root.join("composer.json");
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("{} is not readable.", path.display()))?;
-    let lock_path = project.root.join("composer.lock");
-    let lock_enabled =
-        (project.manifest.get("config")).and_then(|c| c.get("lock")) != Some(&Value::Bool(false));
-    // The packages bumped to: the lock just resolved (also in a dry run, as Composer keeps it in memory); without
-    // a lock file, one on disk that is fresh, else what vendor/ has installed.
-    let Some(lock) = bump_source(project, lock_enabled)? else {
-        return Ok(Exit::RunError);
-    };
-    let manifest: Map<String, Value> = serde_json::from_str(&text)?;
-    let mut sections = vec![];
-    if bump != "dev" {
-        sections.push("require");
-    }
-    if bump != "no-dev" {
-        sections.push("require-dev");
-    }
-    let mut updates: Vec<(&str, String, String)> = vec![];
-    for section in sections {
-        for (name, constraint) in (manifest.get(section).and_then(Value::as_object))
-            .into_iter()
-            .flatten()
-        {
-            let lower = name.to_ascii_lowercase();
-            let Some(constraint) = constraint.as_str() else {
-                continue;
-            };
-            if is_platform(&lower) || !updated.iter().any(|u| name_matches(u, &lower)) {
-                continue;
-            }
-            // `findPackage($name, '*')`: the package of that name, else one that provides or replaces it.
-            let package = (lock.all()).find(|p| p.name() == lower).or_else(|| {
-                (lock.all()).find(|p| {
-                    p.link_targets("replace")
-                        .chain(p.link_targets("provide"))
-                        .any(|t| t == lower)
-                })
-            });
-            let Some(package) = package else { continue };
-            let bumped = bump_requirement(constraint, package)?;
-            if bumped != constraint {
-                updates.push((section, name.clone(), bumped));
-            }
-        }
-    }
-    let file = path.display();
-    if updates.is_empty() {
-        eprintln!("No requirements to update in {file}.");
-        return Ok(Exit::Success);
-    }
-    if dry_run {
-        eprintln!("{file} would be updated with:");
-        for (section, name, version) in &updates {
-            eprintln!(" - {section}.{name}: {version}");
-        }
-        return Ok(Exit::Failure);
-    }
-    let mut edited = text;
-    for (section, name, version) in &updates {
-        // `JsonManipulator::addLink`, which leaves the other section alone.
-        edited = json_set(&edited, section, "\u{0}", name, version, false)?;
-    }
-    write(&path, &edited)?;
-    eprintln!("{file} has been updated ({} changes).", updates.len());
-    let parsed: Map<String, Value> = serde_json::from_str(&edited)?;
-    project.manifest = match &project.workspace {
-        Some(w) => w.manifest(parsed),
-        None => parsed,
-    };
-    if lock_enabled && lock_path.exists() {
-        // `Locker::updateHash`: the new content-hash, and the lock's modification time kept.
-        let mtime = std::fs::metadata(&lock_path)
-            .and_then(|m| m.modified())
-            .ok();
-        let mut lock = lock;
-        lock.content_hash = pun_packages::lock::content_hash(&project.manifest);
-        write(&lock_path, &lock.to_composer_lock())?;
-        if let Some(t) = mtime
-            && let Ok(f) = std::fs::File::options().write(true).open(&lock_path)
-        {
-            let _ = f.set_modified(t);
-        }
-        project.lock = Some(lock);
-    }
-    Ok(Exit::Success)
-}
-
-/// `VersionBumper::bumpRequirement`: `constraint` with its lower bound raised to `package`'s version.
-#[expect(
-    clippy::too_many_lines,
-    reason = "long; to be split (code audit: functions over 100 lines)"
-)]
-fn bump_requirement(
-    constraint: &str,
-    package: &pun_packages::lock::LockedPackage,
-) -> Result<String> {
-    use pcre2::bytes::RegexBuilder;
-    use pun_packages::constraint::{Constraint, parse};
-    let keep = Ok(constraint.to_string());
-    if constraint.starts_with("dev-") {
-        return keep;
-    }
-    let pretty = package.version();
-    let mut version = normalize(pretty).unwrap_or_else(|_| pretty.to_string());
-    if version.starts_with("dev-") {
-        let mut data = package.0.clone();
-        data.insert("version".into(), version.clone().into());
-        match pun_packages::version::branch_alias(&data) {
-            Some((alias, _)) if alias != "9999999-dev" => version = alias,
-            _ => return keep,
-        }
-    }
-    // Complex constraints with branch names are not bumped.
-    if constraint.contains("dev-") {
-        return keep;
-    }
-    let regex = |p: &str| {
-        RegexBuilder::new()
-            .extended(true)
-            .build(p)
-            .expect("a valid pattern")
-    };
-    let replace_first =
-        |re: &pcre2::bytes::Regex, s: &str, with: &dyn Fn(&pcre2::bytes::Captures) -> String| {
-            match re.captures(s.as_bytes()).ok().flatten() {
-                Some(c) => {
-                    let m = c.get(0).expect("the match");
-                    format!("{}{}{}", &s[..m.start()], with(&c), &s[m.end()..])
-                }
-                None => s.to_string(),
-            }
-        };
-    let text = |c: &pcre2::bytes::Captures, i: usize| {
-        c.get(i).map_or_else(String::new, |m| {
-            String::from_utf8_lossy(m.as_bytes()).into_owned()
-        })
-    };
-    let major = replace_first(&regex(r"^([1-9][0-9]*|0\.\d+).*"), &version, &|c| {
-        text(c, 1)
-    });
-    let without_suffix = replace_first(&regex(r"(?:\.(?:0|9999999))+(-dev)?$"), &version, &|_| {
-        String::new()
-    });
-    let new_pretty = format!("^{without_suffix}");
-    if !regex(r"^\^\d+(\.\d+)*$").is_match(new_pretty.as_bytes())? {
-        return keep;
-    }
-    let major = pcre2_escape(&major);
-    let pattern = regex(&format!(
-        r"(?<=,|\ |\||^)(?P<constraint>\^v?{major}(?:\.\d+)*|~v?{major}(?:\.\d+){{1,3}}|v?{major}(?:\.[*x])+|>=v?\d+(?:\.\d+)*|\*)(?=,|$|\ |\||@)"
-    ));
-    let matches: Vec<(usize, String)> = (pattern.captures_iter(constraint.as_bytes()))
-        .filter_map(std::result::Result::ok)
-        .filter_map(|c| {
-            c.name("constraint").map(|m| {
-                (
-                    m.start(),
-                    String::from_utf8_lossy(m.as_bytes()).into_owned(),
-                )
-            })
-        })
-        .collect();
-    if matches.is_empty() {
-        return keep;
-    }
-    let mut modified = constraint.to_string();
-    for (at, m) in matches.iter().rev() {
-        if m.starts_with(">=") {
-            let start = constraint[..*at].rfind('|').map_or(0, |i| i + 1);
-            let end = constraint[*at..]
-                .find('|')
-                .map_or(constraint.len(), |i| at + i);
-            let part = constraint[start..end].trim();
-            if !parse(part)?.matches(&Constraint::exact(&version)) {
-                continue;
-            }
-        }
-        let dots = m.matches('.').count();
-        let suffix = if dots == 2 && without_suffix.matches('.').count() == 1 {
-            ".0"
-        } else {
-            ""
-        };
-        let replacement = if m.starts_with('~') && dots != 1 {
-            let mut bits: Vec<&str> = without_suffix.split('.').collect();
-            bits.resize(bits.len().max(dots + 1), "0");
-            format!("~{}", bits[..=dots].join("."))
-        } else if m == "*" || m.starts_with(">=") {
-            format!(">={without_suffix}{suffix}")
-        } else {
-            format!("{new_pretty}{suffix}")
-        };
-        modified.replace_range(*at..at + m.len(), &replacement);
-    }
-    // The same set of versions as before: nothing to change.
-    if parse(&modified)? == parse(constraint)? {
-        return keep;
-    }
-    Ok(modified)
-}
-
-/// PCRE's `preg_quote` for a version part.
-fn pcre2_escape(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            if c.is_ascii_alphanumeric() {
-                vec![c]
-            } else {
-                vec!['\\', c]
-            }
-        })
-        .collect()
-}
-
 /// Resolves the project, prints what changes, writes the lock and installs it.
 pub(crate) fn update_and_install(
     project: &mut Project,
@@ -773,7 +516,7 @@ fn pre_update(project: &Project, a: &InstallArgs, plan: &Plan) -> Result<()> {
 
 /// The global config.json, when there is one. As Composer, one that can't be read or isn't JSON stops the run: its
 /// repositories and policy would otherwise be dropped without a word.
-fn global_config() -> Result<Option<Map<String, Value>>> {
+pub(crate) fn global_config() -> Result<Option<Map<String, Value>>> {
     let Some((home, _)) = composer_dirs() else {
         return Ok(None);
     };
@@ -879,12 +622,19 @@ fn finish(
 ) -> Result<Exit> {
     print_changes(project.lock.as_ref(), &lock);
     if plan.dry_run {
-        // Nothing is written; the resolved lock is kept for what `--bump-after-update` compares.
-        project.lock = Some(lock);
-        return Ok(Exit::Success);
+        return match plan.bump {
+            Some(scope) => {
+                let old = project.lock.take();
+                let code = bump_after_update(project, old.as_ref(), lock, scope, true);
+                project.lock = old;
+                code
+            }
+            None => Ok(Exit::Success),
+        };
     }
-    let lock_file = "composer.lock";
-    let lock_path = project.root.join(lock_file);
+    let lock_path = project.lock_path.clone();
+    let lock_file = lock_path.file_name().unwrap_or_default().to_string_lossy();
+    let lock_file = lock_file.as_ref();
     let lock_backup = std::fs::read_to_string(&lock_path).ok();
     if let Some(e) = &edit {
         // Resolving takes a while: a manifest edited meanwhile is the user's, not one to overwrite (or to put back
@@ -898,29 +648,43 @@ fn finish(
         }
         write(&e.path, &e.text)?;
     }
-    // `Locker::setLockData` writes the lock only when it changes.
-    let text = lock.to_composer_lock();
-    if lock_backup.as_deref() != Some(text.as_str()) {
-        write(&lock_path, &text)?;
+    // `config.lock: false`: Composer writes no lock (its locker writes to /dev/null).
+    if project.use_lock {
+        write_lock(&lock_path, &lock)?;
     }
     let result = if plan.resolve.no_install {
         (project
             .dispatch(a, "post-update-cmd")
             .map_err(anyhow::Error::from))
         .map(|()| {
-            eprintln!("Wrote {lock_file}; vendor/ is unchanged (--no-install)");
+            if project.use_lock {
+                eprintln!("Wrote {lock_file}; vendor/ is unchanged (--no-install)");
+            }
             Exit::Success
         })
     } else {
         install_locked(project, &lock, a, started, true)
     };
+    let previous = project.lock.take();
+    if let (Some(scope), Ok(Exit::Success)) = (plan.bump, &result) {
+        return bump_after_update(project, previous.as_ref(), lock, scope, false);
+    }
     if let Some(e) = edit
         && !matches!(result, Ok(Exit::Success))
     {
         let name = e.path.file_name().unwrap_or_default().to_string_lossy();
         // The install's own error comes first: a failed restore is named beside it, not in its place.
-        let restored = (restore(&e.path, e.original.as_deref()))
-            .and_then(|()| restore(&lock_path, lock_backup.as_deref()));
+        let restored = (restore(&e.path, e.original.as_deref())).and_then(|()| {
+            match (project.use_lock, lock_backup.as_deref()) {
+                (false, _) => Ok(()),
+                (true, Some(text))
+                    if std::fs::read_to_string(&lock_path).ok().as_deref() == Some(text) =>
+                {
+                    Ok(())
+                }
+                (true, backup) => restore(&lock_path, backup),
+            }
+        });
         if let Err(r) = restored {
             eprintln!(
                 "The install failed, and putting {name} and {lock_file} back failed too: {r:#}"
@@ -940,10 +704,129 @@ fn finish(
     result
 }
 
-/// Writes `text` to `path` through a new temporary file beside it, so a reader never sees half of it and a link at
-/// the temporary name is never written through.
+/// Writes `text` to `path` as Composer's `Filesystem::safeFilePutContents` does: through a new temporary file
+/// beside it, renamed over it, so a reader never sees half of it and a link at the temporary name is never written
+/// through; a symbolic link at `path` is written through to its target, and the file keeps its permissions.
 fn write(path: &Path, text: &str) -> Result<()> {
-    fetch::store(path, text.as_bytes()).with_context(|| format!("can't write {}", path.display()))
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)
+            .with_context(|| format!("can't follow the link at {}", path.display()))?,
+        _ => path.to_path_buf(),
+    };
+    let permissions = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    fetch::store(&target, text.as_bytes())
+        .with_context(|| format!("can't write {}", path.display()))?;
+    if let Some(p) = permissions {
+        std::fs::set_permissions(&target, p)
+            .with_context(|| format!("can't set the permissions of {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `Locker::setLockData`: the lock is written only when its data differs from the lock on disk (decoded, in order,
+/// as PHP's `!==` compares arrays), and then only when the bytes differ (`JsonFile::filePutContentsIfModified`),
+/// so an update that changes nothing leaves the file, its inode and its mtime alone.
+fn write_lock(path: &Path, lock: &Lock) -> Result<()> {
+    let text = lock.to_composer_lock();
+    let on_disk = std::fs::read_to_string(path).ok();
+    let decoded = |t: &str| {
+        serde_json::from_str::<Value>(t)
+            .ok()
+            .map(|v| php_array(&v).to_string())
+    };
+    if on_disk
+        .as_deref()
+        .and_then(decoded)
+        .is_some_and(|old| Some(old) == decoded(&text))
+    {
+        return Ok(());
+    }
+    write(path, &text)
+}
+
+/// `json_decode($text, true)`'s view of a value, for comparing two locks: an empty object is an empty array.
+fn php_array(v: &Value) -> Value {
+    match v {
+        Value::Object(o) if o.is_empty() => Value::Array(vec![]),
+        Value::Object(o) => {
+            Value::Object(o.iter().map(|(k, v)| (k.clone(), php_array(v))).collect())
+        }
+        Value::Array(a) => Value::Array(a.iter().map(php_array).collect()),
+        v => v.clone(),
+    }
+}
+
+/// `config.bump-after-update` from composer.json, else from the global config.
+fn bump_config(manifest: &Map<String, Value>) -> Result<Option<BumpScope>> {
+    let global = global_config()?;
+    let value = [Some(manifest), global.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|m| m.get("config")?.get("bump-after-update").cloned());
+    Ok(BumpScope::from_config(value.as_ref()))
+}
+
+/// `UpdateCommand`'s bump after a successful update: when the update installed or changed any package (against the
+/// lock before it), composer.json's requirements of those packages, in `scope`, are raised to their new locked
+/// versions (`BumpCommand::doBump`), and the lock's content-hash follows, its mtime kept (`Locker::updateHash`).
+/// Under `--dry-run` it only prints the changes, and exits 1 when there are any, as Composer.
+pub(crate) fn bump_after_update(
+    project: &mut Project,
+    old: Option<&Lock>,
+    mut lock: Lock,
+    scope: BumpScope,
+    dry_run: bool,
+) -> Result<Exit> {
+    let before = old.map_or_default(versions);
+    let updated: Vec<String> = (versions(&lock).into_iter())
+        .filter(|p| !before.contains(p))
+        .map(|(name, _, _)| name)
+        .collect();
+    if updated.is_empty() {
+        project.lock = Some(lock);
+        return Ok(Exit::Success);
+    }
+    eprintln!("Bumping dependencies");
+    let path = project.manifest_path.clone();
+    let file = path
+        .strip_prefix(&project.root)
+        .unwrap_or(&path)
+        .display()
+        .to_string();
+    let text = std::fs::read_to_string(&path).with_context(|| format!("can't read {file}"))?;
+    let (bumped, changes) = bump(&text, &lock, scope, &updated)?;
+    if changes == 0 {
+        eprintln!("No requirements to update in {file}.");
+        project.lock = Some(lock);
+        return Ok(Exit::Success);
+    }
+    if dry_run {
+        eprintln!("{file} would be updated with {changes} changes");
+        return Ok(Exit::Failure);
+    }
+    write(&path, &bumped)?;
+    eprintln!("{file} has been updated ({changes} changes).");
+    let manifest: Map<String, Value> =
+        serde_json::from_str(&bumped).with_context(|| format!("invalid {file}"))?;
+    project.manifest = match &project.workspace {
+        Some(w) => w.manifest(manifest),
+        None => manifest,
+    };
+    if project.use_lock && project.lock_path.exists() {
+        let mtime = std::fs::metadata(&project.lock_path)
+            .and_then(|m| m.modified())
+            .ok();
+        lock.content_hash = pun_packages::lock::content_hash(&project.manifest);
+        write(&project.lock_path, &lock.to_composer_lock())?;
+        if let Some(t) = mtime {
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&project.lock_path)
+                .and_then(|f| f.set_modified(t));
+        }
+    }
+    project.lock = Some(lock);
+    Ok(Exit::Success)
 }
 
 fn restore(path: &Path, original: Option<&str>) -> Result<()> {
@@ -1072,11 +955,10 @@ fn target(project: &Project, member: Option<&str>) -> Result<Target> {
         }
         None => None,
     };
-    let (dir, member) = match chosen {
-        Some(m) => (m.dir.as_path(), Some(m.name.clone())),
-        None => (project.root.as_path(), None),
+    let (path, member) = match chosen {
+        Some(m) => (m.dir.join("composer.json"), Some(m.name.clone())),
+        None => (project.manifest_path.clone(), None),
     };
-    let path = dir.join("composer.json");
     let original = std::fs::read_to_string(&path).ok();
     let mut target = Target {
         path,
@@ -1137,6 +1019,7 @@ pub(crate) fn require(mut a: RequireArgs) -> Result<Exit> {
     a.resolve.with_dependencies |= a.update_with_dependencies;
     a.resolve.with_all_dependencies |= a.update_with_all_dependencies;
     a.install.dry_run = a.dry_run;
+    a.resolve.apply_env(&mut a.install, false);
     let mut project = project(a.install.working_dir.as_ref(), true)?;
     let target = target(&project, a.member.as_deref())?;
     if a.fixed {
@@ -1204,7 +1087,7 @@ pub(crate) fn require(mut a: RequireArgs) -> Result<Exit> {
         // `RequireCommand::doUpdate`: only the named packages, unless -w or -W.
         transitive: Transitive::OnlyListed,
         dry_run: a.dry_run,
-        temporary: vec![],
+        ..Plan::default()
     };
     pre_update(&project, &a.install, &plan)?;
     target.apply(&mut project, &text)?;
@@ -1279,6 +1162,7 @@ pub(crate) fn remove(mut a: RemoveArgs) -> Result<Exit> {
             " ! --update-with-dependencies is deprecated: it is the default; --no-update-with-dependencies removes a package without its dependencies"
         );
     }
+    a.resolve.apply_env(&mut a.install, true);
     let mut project = project(a.install.working_dir.as_ref(), false)?;
     if a.unused {
         let Some(lock) = &project.lock else {
@@ -1362,7 +1246,7 @@ pub(crate) fn remove(mut a: RemoveArgs) -> Result<Exit> {
             Transitive::Dependencies
         },
         dry_run: a.dry_run,
-        temporary: vec![],
+        ..Plan::default()
     };
     pre_update(&project, &a.install, &plan)?;
     target.apply(&mut project, &text)?;

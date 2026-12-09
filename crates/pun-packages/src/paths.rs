@@ -1,4 +1,21 @@
+use crate::Env;
 use crate::php::export_str;
+
+/// `Factory::getComposerFile`: the `COMPOSER` variable, trimmed, else `composer.json`; relative to the project.
+pub fn composer_file(env: Env) -> String {
+    match env("COMPOSER").map(|v| v.trim().to_string()) {
+        Some(file) if !file.is_empty() => file,
+        _ => "composer.json".into(),
+    }
+}
+
+/// `Factory::getLockFile`: the composer file with `.json` replaced by `.lock`, else with `.lock` appended.
+pub fn lock_file(composer_file: &str) -> String {
+    match composer_file.strip_suffix(".json") {
+        Some(stem) if basename(composer_file).contains('.') => format!("{stem}.lock"),
+        _ => format!("{composer_file}.lock"),
+    }
+}
 
 pub fn normalize(path: &str) -> String {
     let path = path.replace('\\', "/");

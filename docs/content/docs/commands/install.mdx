@@ -67,6 +67,25 @@ Every package command (`install`, `update`, `require`, `remove` and `pun compose
 - Stops a script command after Composer's `process-timeout` (300 seconds by default), as Composer does.
 - Skips the work when nothing changed since the last install.
 
+## Environment variables
+
+Pun reads Composer's environment variables, as Composer does:
+
+| Variable | Effect |
+| --- | --- |
+| `COMPOSER` | The composer.json to read, such as `other.json`. Its lock is `other.lock`. |
+| `COMPOSER_NO_DEV` | Same as `--no-dev`. |
+| `COMPOSER_VENDOR_DIR`, `COMPOSER_BIN_DIR` | Override `config.vendor-dir` and `config.bin-dir`. |
+| `COMPOSER_MIRROR_PATH_REPOS` | Copy path repositories instead of symlinking them, unless their options set `symlink`. |
+| `COMPOSER_ROOT_VERSION` | The project's own version, when composer.json has none. |
+| `COMPOSER_IGNORE_PLATFORM_REQ`, `COMPOSER_IGNORE_PLATFORM_REQS` | Same as `--ignore-platform-req` (a comma-separated list) and `--ignore-platform-reqs`. |
+| `COMPOSER_SKIP_SCRIPTS` | A comma-separated list of events whose scripts don't run. |
+| `COMPOSER_HOME`, `COMPOSER_CACHE_DIR`, `COMPOSER_AUTH`, `COMPOSER_PROCESS_TIMEOUT`, `COMPOSER_MAX_PARALLEL_HTTP`, `COMPOSER_HTACCESS_PROTECT` | As in Composer. |
+
+Scripts get `COMPOSER_DEV_MODE`, `PHP_BINARY` (the resolved PHP, such as `/usr/bin/php8.5`), `COMPOSER_BINARY` (the resolved `composer` on your `PATH`, when there is one) and `SHELL_VERBOSITY`.
+
+With `config.lock` set to `false`, Pun neither reads nor writes `composer.lock`, as Composer does.
+
 With `hardlink`, editing a file in `vendor/` also changes it in other projects. Use `clone` or `copy` if you edit `vendor/` by hand. Switching an install to `clone` or `copy` gives the packages still hardlinked their own files.
 
 ## Limitations

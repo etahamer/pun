@@ -172,7 +172,11 @@ pub fn resolve(
     let mut arena: Vec<Package> = vec![];
     let mut root_data = manifest.clone();
     root_data.entry("name").or_insert_with(|| "__root__".into());
-    root_data.entry("version").or_insert_with(|| "1.0.0".into());
+    // `RootPackageLoader::load`: composer.json's version, else `COMPOSER_ROOT_VERSION`.
+    let env_version = crate::installed::root_version(env);
+    root_data
+        .entry("version")
+        .or_insert_with(|| env_version.unwrap_or_else(|| "1.0.0".into()).into());
     let root_name = root_data["name"]
         .as_str()
         .unwrap_or("__root__")

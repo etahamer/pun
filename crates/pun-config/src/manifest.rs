@@ -29,7 +29,11 @@ pub struct Manifest {
 
 /// The project's composer.json, the only place Pun reads dependencies from; `None` when there is none.
 pub fn read(root: &Path) -> Result<Option<Manifest>> {
-    let path = root.join("composer.json");
+    read_file(root.join("composer.json"))
+}
+
+/// The composer.json at `path` (Composer's `COMPOSER` variable can name another file); `None` when there is none.
+pub fn read_file(path: PathBuf) -> Result<Option<Manifest>> {
     let text = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         r => r.with_context(|| format!("can't read {}", path.display()))?,

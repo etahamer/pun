@@ -164,10 +164,19 @@ pub(crate) fn run(a: &ExecArgs, globals: &Globals) -> Result<Exit> {
         })?,
         None => std::env::current_dir()?,
     };
-    if !here.join("composer.json").exists() {
+    // `Factory::createComposer`: the file `COMPOSER` names, else composer.json.
+    let file = pun_packages::paths::composer_file(&|k| std::env::var(k).ok());
+    if !here.join(&file).exists() {
+        let message = if file == "composer.json" || file == "./composer.json" {
+            format!(
+                "Composer could not find a composer.json file in {}",
+                here.display()
+            )
+        } else {
+            format!("Composer could not find the config file: {file}")
+        };
         bail!(
-            "Composer could not find a composer.json file in {}\nTo initialize a project, please create a composer.json file. See https://getcomposer.org/basic-usage",
-            here.display()
+            "{message}\nTo initialize a project, please create a composer.json file. See https://getcomposer.org/basic-usage"
         );
     }
     let project = crate::install::project(Some(&here), false)?;

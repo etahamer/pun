@@ -74,6 +74,8 @@ pub struct Root {
     pub reference: Option<String>,
     pub kind: String,
     pub aliases: Vec<String>,
+    /// The root's `replace` and `provide`, which installed.php lists as Composer's does for every package.
+    pub links: Map<String, Value>,
 }
 
 pub fn root(manifest: &Map<String, Value>, dir: &Path, env: Env) -> Root {
@@ -105,6 +107,10 @@ pub fn root(manifest: &Map<String, Value>, dir: &Path, env: Env) -> Root {
     let mut json = manifest.clone();
     json.insert("version".into(), Value::String(pretty.clone()));
     let aliases = branch_alias(&json).map(|a| a.1).into_iter().collect();
+    let links = ["replace", "provide"]
+        .into_iter()
+        .filter_map(|k| Some((k.to_string(), manifest.get(k)?.clone())))
+        .collect();
     Root {
         name,
         pretty_version: pretty,
@@ -112,6 +118,7 @@ pub fn root(manifest: &Map<String, Value>, dir: &Path, env: Env) -> Root {
         reference,
         kind,
         aliases,
+        links,
     }
 }
 
@@ -408,8 +415,7 @@ pub fn installed_php(
         .map(|p| (&p.package.0, p.dev, p.package.version().to_string()))
         .collect::<Vec<_>>();
     let mut sources: Vec<(&Map<String, Value>, bool, String)> = links;
-    let root_links = Map::new();
-    sources.push((&root_links, false, root.pretty_version.clone()));
+    sources.push((&root.links, false, root.pretty_version.clone()));
     for (package, dev, pretty) in sources {
         for (kind, replaced) in [("replace", true), ("provide", false)] {
             for (target, constraint) in package
@@ -729,6 +735,7 @@ mod tests {
             reference: None,
             kind: "project".into(),
             aliases: vec![],
+            links: Map::new(),
         };
         assert_eq!(
             installed_php(&root, &packages, "/p/vendor", "/p", true),

@@ -91,7 +91,7 @@ A script also runs as `pun composer <script>`, or by a name from `scripts-aliase
 `run-script`:
 
 - Runs the script's commands as Composer does: `/bin/sh` with `vendor/bin` first on the `PATH`, `@php` (a bare name such as `@php phpstan` is found on that `PATH`), `@composer`, `@putenv`, references to other scripts with `@<name>`, `@additional_args`, and PHP callbacks such as `Foo\Bar::baz`.
-- Sets `COMPOSER_DEV_MODE` and `PHP_BINARY` for each command.
+- Sets `COMPOSER_DEV_MODE`, `PHP_BINARY`, `COMPOSER_BINARY` and `SHELL_VERBOSITY` for each command, and skips the events `COMPOSER_SKIP_SCRIPTS` lists.
 - Runs the listeners of allowed Composer plugins for the script's event.
 - Stops a command that runs longer than Composer's `process-timeout` (300 seconds unless `--timeout`, `COMPOSER_PROCESS_TIMEOUT`, composer.json's or the global Composer config's `config.process-timeout` says otherwise; `Composer\Config::disableProcessTimeout` turns it off) and exits 2.
 - Without a script name, in a terminal, asks which script to run.
