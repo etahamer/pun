@@ -4994,6 +4994,16 @@ if ($isFallback) { $stored = 60; }` still tied `$isFallback` to `$stored === nul
 `MutatingScope::assignVariable()` drops a conditional expression that depends on the assigned variable.
 `crates/pun-analyse/tests/reassigned_dependency.rs` covers it against PHPStan 2.3.5.
 
+## Template bounds that are array shapes
+
+`invocation/template_inference.rs` `open_shapes()`: TemplateTypeTrait::inferTemplateTypes() infers the input when the
+bound's isSuperTypeOf() is not `no`, and a PHPDoc shape bound is maybe a supertype of a shape with more keys. Both bound
+checks of `infer_templates_from_input_and_container_types()` compare the input against the bound with each sealed shape
+given an open `array-key => mixed` tail, so `@template T of array{id: int}` called with `array{id: 1, name: 'x'}` infers
+that input instead of falling back to the bound, and `list<T>` keeps the argument's rows. A missing or mistyped bound key
+still fails the check. `crates/pun-analyse/tests/fixtures/coverage/template-shape-bounds/` compares the inferred types
+and the errors of a missing and a mistyped key with PHPStan 2.3.5.
+
 ## Remembered static calls
 
 `utils/expression/mod.rs` `get_remembered_static_method_call_id()` gives a `Name::method()`, `self::`, `static::` or

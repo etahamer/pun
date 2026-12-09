@@ -1196,11 +1196,15 @@ fn infer_templates_from_input_and_container_types<A>(
         };
         let residual_input_type = fitting.as_ref().unwrap_or(&residual_input_type);
 
+        // Pun: TemplateTypeTrait::inferTemplateTypes() infers the input when the bound's isSuperTypeOf() is not `no`;
+        // a PHPDoc shape bound (`T of array{id: int}`) is maybe a supertype of a shape with more keys, so the input
+        // `array{id: 1, name: 'x'}` is inferred, not the bound
+        let open_constraint = open_shapes(&expanded_constraint);
         if !expanded_constraint.has_template_types()
             && !union_comparator::is_contained_by(
                 context.codebase,
                 residual_input_type,
-                &expanded_constraint,
+                &open_constraint,
                 false,
                 false,
                 false,
@@ -1250,7 +1254,7 @@ fn infer_templates_from_input_and_container_types<A>(
                 if !union_comparator::is_contained_by(
                     context.codebase,
                     &residual_input_type,
-                    &resolved_template_type,
+                    &open_shapes(&resolved_template_type),
                     false,
                     false,
                     false,
@@ -1613,4 +1617,27 @@ fn is_bound_by_receiver(template_result: &TemplateResult, name: Word, defining_e
             .get(&name)
             .and_then(|map| map.get(defining_entity))
             .is_some_and(|bounds| bounds.iter().any(|bound| bound.argument_offset.is_none()))
+}
+
+/// The type with each sealed array shape given an open `array-key => mixed` tail, so a shape with more keys fits it.
+fn open_shapes(union: &TUnion) -> Cow<'_, TUnion> {
+    let is_sealed_shape =
+        |atomic: &TAtomic| matches!(atomic, TAtomic::Array(TArray::Keyed(keyed)) if keyed.known_items.is_some() && keyed.parameters.is_none());
+    if !union.types.iter().any(is_sealed_shape) {
+        return Cow::Borrowed(union);
+    }
+    let types = union
+        .types
+        .iter()
+        .map(|atomic| match atomic {
+            TAtomic::Array(TArray::Keyed(keyed)) if is_sealed_shape(atomic) => {
+                TAtomic::Array(TArray::Keyed(keyed.clone().with_parameters(
+                    Arc::new(mago_codex::ttype::get_arraykey()),
+                    Arc::new(mago_codex::ttype::get_mixed()),
+                )))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    Cow::Owned(TUnion::from_vec(types))
 }
