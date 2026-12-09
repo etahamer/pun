@@ -1,5 +1,5 @@
 use crate::Exit;
-use crate::render::{ColorChoice, Look, Role};
+use crate::render::{Look, Role};
 use anyhow::{Context, Result, bail};
 use pun_packages::autoload::{Apcu, Scan};
 use pun_packages::fetch::{Auth, Fetcher, composer_dirs};
@@ -56,6 +56,111 @@ pub(crate) struct InstallArgs {
     /// Run in this directory instead of the current one.
     #[arg(short = 'd', long, value_name = "DIR")]
     pub(crate) working_dir: Option<PathBuf>,
+    /// Install packages that have a source from it (Composer clones them); Pun installs dist archives only, so a
+    /// package to install with a source is an error.
+    #[arg(long, conflicts_with = "prefer_install")]
+    pub(crate) prefer_source: bool,
+    /// Install packages from dist archives, as Pun always does.
+    #[arg(long, conflicts_with = "prefer_install")]
+    pub(crate) prefer_dist: bool,
+    /// `dist`, `source` (as --prefer-source) or `auto`.
+    #[arg(long, value_name = "TYPE", value_parser = ["dist", "source", "auto"])]
+    pub(crate) prefer_install: Option<String>,
+    /// Treat a PSR-0 or PSR-4 violation in the autoloader as a failure (exit 6); needs -o or -a.
+    #[arg(long)]
+    pub(crate) strict_psr_autoloader: bool,
+    /// Turn off every blocking policy (advisories, malware, abandoned, cooldown and custom lists) for this run.
+    #[arg(long)]
+    pub(crate) no_security_blocking: bool,
+    /// The same as --no-security-blocking.
+    #[arg(long)]
+    pub(crate) no_blocking: bool,
+    /// Accepted as Composer takes it: Pun shows no progress bars.
+    #[arg(long)]
+    pub(crate) no_progress: bool,
+    /// The format of Composer's audit report (`table`, `plain`, `json` or `summary`); Pun runs no audit.
+    #[arg(long, value_name = "FORMAT", value_parser = ["table", "plain", "json", "summary"])]
+    pub(crate) audit_format: Option<String>,
+    #[command(flatten)]
+    pub(crate) common: crate::composer::Common,
+    /// `install --dry-run`: report the operations, run no scripts and change nothing.
+    #[arg(skip)]
+    pub(crate) dry_run: bool,
+    /// `install --download-only`.
+    #[arg(skip)]
+    pub(crate) download_only: bool,
+}
+
+/// `pun install`'s own options: [`InstallArgs`], and the ones only `composer install` takes.
+#[derive(clap::Args, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one bool per command-line flag"
+)]
+pub(crate) struct InstallCmd {
+    /// Composer refuses package names here: add packages with `pun require`.
+    #[arg(hide = true)]
+    packages: Vec<String>,
+    /// Report what would be installed, updated and removed, and change nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Download the packages into Composer's cache and change nothing else.
+    #[arg(long)]
+    download_only: bool,
+    /// Has no effect (deprecated in Composer).
+    #[arg(long)]
+    dev: bool,
+    /// Has no effect (deprecated in Composer).
+    #[arg(long)]
+    no_suggest: bool,
+    /// Composer refuses it on install: `pun update --no-install` writes the lock alone.
+    #[arg(long, hide = true)]
+    no_install: bool,
+    /// Exit 5 when the installed packages have security advisories: not built yet, so it is an error.
+    #[arg(long)]
+    audit: bool,
+    #[command(flatten)]
+    pub(crate) install: InstallArgs,
+}
+
+impl InstallArgs {
+    /// The resolver's environment with this run's options folded in: `--no-blocking`/`--no-security-blocking` set
+    /// `COMPOSER_NO_BLOCKING`, which Composer reads the same way, and `no_cooldown` turns the cooldown's blocking off.
+    pub(crate) fn env(&self, no_cooldown: bool) -> impl Fn(&str) -> Option<String> {
+        let no_blocking = self.no_blocking || self.no_security_blocking;
+        move |k: &str| match k {
+            "COMPOSER_NO_BLOCKING" if no_blocking => Some("1".into()),
+            "COMPOSER_POLICY_COOLDOWN_BLOCK" if no_cooldown => Some("0".into()),
+            _ => std::env::var(k).ok(),
+        }
+    }
+
+    /// Whether Composer would install from source where a package has one: `--prefer-source`,
+    /// `--prefer-install=source`.
+    fn prefer_source(&self) -> bool {
+        self.prefer_source || self.prefer_install.as_deref() == Some("source")
+    }
+
+    /// The `--strict-psr-autoloader` check Composer runs before anything else.
+    pub(crate) fn check_strict_psr(&self, manifest: &Map<String, Value>) -> Result<bool> {
+        let config = |k: &str| {
+            (manifest.get("config"))
+                .and_then(|c| c.get(k))
+                .and_then(Value::as_bool)
+                == Some(true)
+        };
+        let strict = self.strict_psr_autoloader || config("strict-psr-autoloader");
+        let optimized = self.optimize_autoloader
+            || self.classmap_authoritative
+            || config("optimize-autoloader")
+            || config("classmap-authoritative");
+        if strict && !optimized {
+            bail!(
+                "--strict-psr-autoloader mode only works with optimized autoloader, use --optimize-autoloader or --classmap-authoritative if you want a strict return value."
+            );
+        }
+        Ok(strict)
+    }
 }
 
 /// A project's dependencies: its composer.json, and composer.lock when it exists.
@@ -76,6 +181,10 @@ pub(crate) struct Project {
 impl Project {
     /// Dispatches `event` to the plugins and the scripts, as `a` allows them.
     pub(crate) fn dispatch(&self, a: &InstallArgs, event: &str) -> pun_packages::error::Result<()> {
+        // Composer runs no scripts in a dry run.
+        if a.dry_run {
+            return Ok(());
+        }
         let started = Instant::now();
         let mut events = self.events.borrow_mut();
         let events = events.get_or_insert_with(|| {
@@ -85,7 +194,7 @@ impl Project {
                 !a.no_dev,
                 !a.no_scripts,
                 !a.no_plugins,
-                composer_dirs().map(|(_, cache)| cache).as_deref(),
+                crate::composer::composer_cache().as_deref(),
                 &|k| std::env::var(k).ok(),
             )
         });
@@ -107,7 +216,8 @@ pub(crate) fn php_binary() -> String {
 pub(crate) fn fetcher(root: &Path, manifest: &Map<String, Value>) -> Fetcher {
     let secure_http =
         manifest.get("config").and_then(|c| c.get("secure-http")) != Some(&Value::Bool(false));
-    let (home, cache) = composer_dirs().unzip();
+    let home = composer_dirs().map(|(home, _)| home);
+    let cache = crate::composer::composer_cache();
     Fetcher::new(
         cache,
         Auth::load(root, home.as_deref(), std::env::var("COMPOSER_AUTH").ok()),
@@ -152,20 +262,46 @@ pub(crate) fn project(working_dir: Option<&PathBuf>, create: bool) -> Result<Pro
     })
 }
 
-pub(crate) fn run(a: &InstallArgs) -> Result<Exit> {
+pub(crate) fn run(c: InstallCmd) -> Result<Exit> {
     let started = Instant::now();
-    let mut project = project(a.working_dir.as_ref(), false)?;
-    if project.lock.is_none() {
-        eprintln!("No composer.lock yet: resolving the dependencies to their latest versions");
-        return crate::update::update_and_install(
-            &mut project,
-            &crate::update::Plan::default(),
-            a,
-            started,
+    // As `InstallCommand::execute`, in its order.
+    if c.dev {
+        eprintln!(" ! --dev has no effect: dev packages are installed unless --no-dev");
+    }
+    if c.no_suggest {
+        eprintln!(" ! --no-suggest has no effect");
+    }
+    if !c.packages.is_empty() {
+        let names = c.packages.join(" ");
+        bail!(
+            "Invalid argument {names}. Use \"pun require {names}\" instead to add packages to your composer.json."
         );
     }
+    if c.no_install {
+        bail!(
+            "Invalid option \"--no-install\". Use \"pun update --no-install\" instead if you are trying to update the composer.lock file."
+        );
+    }
+    if c.audit {
+        bail!("--audit is not built yet: Pun has no security audit of the installed packages");
+    }
+    let a = InstallArgs {
+        dry_run: c.dry_run,
+        download_only: c.download_only,
+        ..c.install
+    };
+    let mut project = project(a.working_dir.as_ref(), false)?;
+    a.check_strict_psr(&project.manifest)?;
+    if project.lock.is_none() {
+        eprintln!("No composer.lock yet: resolving the dependencies to their latest versions");
+        let plan = crate::update::Plan {
+            dry_run: a.dry_run,
+            ..crate::update::Plan::default()
+        };
+        return crate::update::update_and_install(&mut project, &plan, &a, started);
+    }
     let lock = project.lock.take().expect("a lock");
-    install_locked(&project, &lock, a, started, false)
+    install_locked(&project, &lock, &a, started, false)
 }
 
 /// `--link-mode`, else `PUN_LINK_MODE`, else hardlink.
@@ -215,6 +351,10 @@ fn meets_requirements(manifest: &Map<String, Value>, lock: &Lock, no_dev: bool) 
 
 /// Installs `lock` into the project's `vendor/` and reports it; `update` dispatches the update events instead of
 /// the install ones.
+#[expect(
+    clippy::too_many_lines,
+    reason = "long; to be split (code audit: functions over 100 lines)"
+)]
 pub(crate) fn install_locked(
     project: &Project,
     lock: &Lock,
@@ -223,7 +363,7 @@ pub(crate) fn install_locked(
     update: bool,
 ) -> Result<Exit> {
     let (root, manifest) = (&project.root, &project.manifest);
-    let look = Look::stderr(ColorChoice::Auto);
+    let look = Look::stderr(crate::composer::color());
     let (pre, post) = if update {
         ("pre-update-cmd", "post-update-cmd")
     } else {
@@ -237,11 +377,16 @@ pub(crate) fn install_locked(
         no_plugins: a.no_plugins,
         ignore_platform: IgnorePlatform::new(a.ignore_platform_req.clone(), a.ignore_platform_reqs),
         php: (!update).then(php_binary),
-        cache: pun_config::cache_dir(),
+        cache: crate::composer::pun_cache(),
         link: link_mode(a.link_mode.as_deref())?,
+        dry_run: a.dry_run,
+        download_only: a.download_only,
+        prefer_source: a.prefer_source(),
+        strict_ambiguous: false,
     };
+    let strict_psr = a.check_strict_psr(manifest)?;
     let fetcher = fetcher(root, manifest);
-    let env = |k: &str| std::env::var(k).ok();
+    let env = a.env(false);
     let total = lock.packages.len() + if a.no_dev { 0 } else { lock.packages_dev.len() };
     eprintln!(
         "Installing {} from composer.lock",
@@ -263,6 +408,10 @@ pub(crate) fn install_locked(
         );
         return Ok(Exit::RunError);
     }
+    // Composer's `ERROR_PSR_AUTOLOAD_VIOLATION`, before the post event.
+    if strict_psr && psr_violations(&report.warnings) {
+        return Ok(Exit::PsrViolation);
+    }
     project.dispatch(a, post)?;
     if let Some(pending) = &report.fingerprint {
         pending.save();
@@ -270,6 +419,10 @@ pub(crate) fn install_locked(
 
     let ok = look.paint(Role::Ok, look.glyph("✔", "+"));
     let warn = look.paint(Role::Warning, look.glyph("⚠", "!"));
+    if a.dry_run || a.download_only {
+        print_preview(&report, a.dry_run);
+        return Ok(Exit::Success);
+    }
     if report.stale_lock {
         eprintln!(
             " {warn} composer.lock is out of date with composer.json: the dependencies changed since it was written, so run `pun update` to refresh it"
@@ -323,6 +476,57 @@ pub(crate) fn install_locked(
         )
     );
     Ok(Exit::Success)
+}
+
+/// Prints the PSR violations among an install's warnings, which are in Composer's words for them (`... does not
+/// comply with psr-4 autoloading standard ...`); whether there are any.
+fn psr_violations(warnings: &[String]) -> bool {
+    let violations = (warnings.iter())
+        .filter(|w| w.contains(" does not comply with "))
+        .count();
+    if violations == 0 {
+        return false;
+    }
+    let look = Look::stderr(crate::composer::color());
+    for w in warnings {
+        eprintln!(" {} {w}", look.paint(Role::Warning, look.glyph("⚠", "!")));
+    }
+    let cross = look.paint(Role::Error, look.glyph("✖", "x"));
+    eprintln!(
+        "{cross} {} in the autoloader (--strict-psr-autoloader)",
+        crate::agent::count(violations, "PSR violation")
+    );
+    true
+}
+
+/// What `--dry-run` or `--download-only` would install, update and remove.
+fn print_preview(report: &pun_packages::install::Report, dry_run: bool) {
+    let look = Look::stderr(crate::composer::color());
+    for p in &report.installed {
+        eprintln!(" {} {} {}", look.paint(Role::Ok, "+"), p.name, p.version);
+    }
+    for p in &report.updated {
+        let arrow = look.glyph("→", "->");
+        eprintln!(
+            " {} {} {} {arrow} {}",
+            look.paint(Role::Ok, "~"),
+            p.name,
+            p.from,
+            p.to
+        );
+    }
+    for name in &report.removed {
+        eprintln!(" {} {name}", look.paint(Role::Error, "-"));
+    }
+    let what = if dry_run {
+        "nothing was changed (--dry-run)"
+    } else {
+        "downloaded into the cache; vendor/ is unchanged (--download-only)"
+    };
+    eprintln!(
+        " {} packages: {what}",
+        look.paint(Role::Ok, look.glyph("✔", "+"))
+    );
 }
 
 /// The time a command took: the total, and when Composer's plugins and scripts ran, how it splits between Pun and
