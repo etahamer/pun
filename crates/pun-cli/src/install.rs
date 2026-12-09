@@ -113,6 +113,7 @@ pub(crate) fn fetcher(root: &Path, manifest: &Map<String, Value>) -> Fetcher {
         Auth::load(root, home.as_deref(), std::env::var("COMPOSER_AUTH").ok()),
         secure_http,
     )
+    .with_parsed_cache(pun_config::cache_dir().map(|c| c.join("metadata").join("v1")))
 }
 
 /// The project in `working_dir` (or the current directory). With `create`, a directory without dependencies is a

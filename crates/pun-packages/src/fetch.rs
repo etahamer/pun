@@ -326,6 +326,8 @@ pub struct Fetcher {
     cache: Option<PathBuf>,
     auth: Auth,
     secure_http: bool,
+    /// Where Pun keeps what it worked out from Composer's cached metadata, beside that cache, never in it.
+    parsed: Option<PathBuf>,
 }
 
 impl Fetcher {
@@ -347,7 +349,20 @@ impl Fetcher {
             cache,
             auth,
             secure_http,
+            parsed: None,
         }
+    }
+
+    /// Keeps what Pun works out from the metadata in Composer's cache under `dir` (in Pun's own cache), so a file
+    /// that comes back unchanged is not parsed again.
+    #[must_use]
+    pub fn with_parsed_cache(mut self, dir: Option<PathBuf>) -> Fetcher {
+        self.parsed = dir;
+        self
+    }
+
+    pub(crate) fn parsed_cache(&self) -> Option<&Path> {
+        self.parsed.as_deref()
     }
 
     pub fn archive(&self, package: &Map<String, Value>) -> Result<(Vec<u8>, bool)> {

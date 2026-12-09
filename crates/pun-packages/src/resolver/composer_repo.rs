@@ -2,7 +2,7 @@ use super::filters::{Advisory, ListEntry};
 use super::package::{Origin, Package, load_with, stability_value};
 use super::pool::{Found, Loaded, Repository, Stabilities};
 use crate::constraint::Constraint;
-use crate::error::{Context, Result, bail};
+use crate::error::{Context, Error, Result, bail};
 use crate::fetch::{Fetched, Fetcher, redact};
 use crate::version::{branch_alias, is_platform, normalize, stability_of};
 use rayon::prelude::*;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub const PACKAGIST: &str = "https://repo.packagist.org";
@@ -34,19 +34,368 @@ pub struct ComposerRepository<'a> {
     ahead: HashMap<String, Answer>,
 }
 
-/// A metadata request's answer before it touches the cache: the cached text it was sent with, and the response.
+/// A metadata request's answer before it touches the cache: the cached text it was sent with, what Pun's own cache
+/// had worked out from that text, and the response.
 struct Answer {
     cached: Option<Vec<u8>>,
+    known: Option<Parsed>,
     response: Result<Fetched>,
 }
 
-#[derive(Deserialize)]
+/// A metadata file as `load` reads it: its text, and what `load` needs from it, worked out once.
 struct File {
-    packages: Option<Box<RawValue>>,
-    minified: Option<String>,
-    #[serde(rename = "security-advisories")]
+    text: Vec<u8>,
+    parsed: Parsed,
+}
+
+impl File {
+    /// The fields of `version`, each name with its value's JSON text, in the version's order.
+    fn fields(&self, version: &Ver) -> Result<Vec<(&str, &str)>> {
+        (version.fields.iter())
+            .map(|&(key, start, end)| {
+                let value = (self.text.get(start as usize..end as usize))
+                    .and_then(|v| std::str::from_utf8(v).ok())
+                    .context("a field outside the metadata")?;
+                let key = self
+                    .parsed
+                    .keys
+                    .get(key as usize)
+                    .context("an unknown field")?;
+                Ok((key.as_str(), value))
+            })
+            .collect()
+    }
+}
+
+/// What `load` and the policy checks read from a metadata file, worked out in one pass: each version of each name in
+/// `packages`, expanded from the minified format, with the versions `load` compares and the places of its fields
+/// in the text, so a version the constraint turns down is never parsed. Pun keeps it beside Composer's cache, in
+/// its own (`Parsed::load`), for a file that comes back unchanged.
+#[derive(Debug, Default, PartialEq)]
+struct Parsed {
+    /// `last_modified` of the text.
+    #[expect(clippy::option_option, reason = "last_modified's answer")]
+    stamp: Option<Option<String>>,
+    /// The versions under each name; `None` when the file has no `packages` object.
+    packages: Option<HashMap<String, Vec<Ver>>>,
+    keys: Vec<String>,
     advisories: Option<Value>,
     filter: Option<Value>,
+}
+
+/// A version in a metadata file: what `load` reads before it knows whether it takes it, and where its fields are.
+#[derive(Debug, PartialEq)]
+struct Ver {
+    pretty: String,
+    /// The normalized version, or the error normalizing it gives.
+    normalized: std::result::Result<String, String>,
+    /// A branch's alias (`branch_alias`); `Ok(None)` for a version that is not a branch.
+    alias: std::result::Result<Option<String>, String>,
+    /// Each field: its name in `Parsed::keys`, and where its value starts and ends in the text.
+    fields: Vec<(u32, u32, u32)>,
+}
+
+impl Parsed {
+    fn of(text: &[u8]) -> serde_json::Result<Parsed> {
+        #[derive(Deserialize)]
+        struct Top<'a> {
+            #[serde(borrow)]
+            packages: Option<&'a RawValue>,
+            minified: Option<String>,
+            #[serde(rename = "security-advisories")]
+            advisories: Option<Value>,
+            filter: Option<Value>,
+        }
+        let top: Top = serde_json::from_slice(text)?;
+        let mut parsed = Parsed {
+            stamp: last_modified(text),
+            advisories: top.advisories,
+            filter: top.filter,
+            ..Parsed::default()
+        };
+        let Some(packages) = top.packages else {
+            return Ok(parsed);
+        };
+        let Ok(all) = serde_json::from_str::<HashMap<String, &RawValue>>(packages.get()) else {
+            return Ok(parsed);
+        };
+        let minified = top.minified.as_deref() == Some("composer/2.0");
+        let base = text.as_ptr() as usize;
+        let mut ids: HashMap<String, u32> = HashMap::new();
+        let mut names = HashMap::new();
+        for name in all.keys() {
+            let mut versions = vec![];
+            let _ = raw_versions(packages, name, minified, |raw| {
+                let mut fields = vec![];
+                for (key, value) in &raw.0 {
+                    let id = if let Some(&id) = ids.get(key.as_ref()) {
+                        id
+                    } else {
+                        let id = u32::try_from(parsed.keys.len()).map_err(Error::msg)?;
+                        ids.insert(key.to_string(), id);
+                        parsed.keys.push(key.to_string());
+                        id
+                    };
+                    let start = value.get().as_ptr() as usize - base;
+                    let at = |n: usize| u32::try_from(n).map_err(Error::msg);
+                    fields.push((id, at(start)?, at(start + value.get().len())?));
+                }
+                let pretty = raw_str(raw, "version").unwrap_or_default();
+                let normalized = match raw_str(raw, "version_normalized") {
+                    Some(v) if v != "9999999-dev" => Ok(v),
+                    _ => normalize(&pretty).map_err(|e| format!("{e:#}")),
+                };
+                let alias = if pretty.starts_with("dev-") || pretty.ends_with("-dev") {
+                    (materialize(&raw.pairs(), &["version", "extra"]))
+                        .map(|m| branch_alias(&m).map(|a| a.0))
+                        .map_err(|e| format!("{e:#}"))
+                } else {
+                    Ok(None)
+                };
+                versions.push(Ver {
+                    pretty,
+                    normalized,
+                    alias,
+                    fields,
+                });
+                Ok(())
+            });
+            names.insert(name.clone(), versions);
+        }
+        parsed.packages = Some(names);
+        Ok(parsed)
+    }
+
+    /// What `save` kept for the file at `path` in Pun's cache `dir`, when it was worked out from `text` by this build.
+    fn load(dir: &Path, path: &Path, text: &[u8]) -> Option<Parsed> {
+        let kept = std::fs::read(Parsed::file(dir, path)).ok()?;
+        let rest = kept.strip_prefix(Parsed::header(text).as_bytes())?;
+        let parsed = Parsed::decode(&mut Reader(rest))?;
+        // A field outside the text, or a name not in the list, is a file this build did not write.
+        let fits = (parsed.packages.iter().flat_map(HashMap::values).flatten())
+            .flat_map(|v| &v.fields)
+            .all(|&(key, start, end)| {
+                (key as usize) < parsed.keys.len() && start <= end && end as usize <= text.len()
+            });
+        fits.then_some(parsed)
+    }
+
+    /// Keeps what was worked out from `text`, the file at `path`, in Pun's cache `dir`. Best effort: a failed write
+    /// only costs the parse next time.
+    fn save(&self, dir: &Path, path: &Path, text: &[u8]) {
+        let mut out = Writer(Parsed::header(text).into_bytes());
+        if self.encode(&mut out).is_some() {
+            let _ = crate::fetch::store(&Parsed::file(dir, path), &out.0);
+        }
+    }
+
+    fn file(dir: &Path, path: &Path) -> PathBuf {
+        dir.join(format!(
+            "{}.bin",
+            crate::php::sha1(path.as_os_str().as_encoded_bytes())
+        ))
+    }
+
+    /// What a kept file must start with: the build that wrote it and the text it was worked out from.
+    fn header(text: &[u8]) -> String {
+        static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let exe = std::env::current_exe().unwrap_or_default();
+            format!(
+                "pun-metadata 1 {} {}",
+                env!("CARGO_PKG_VERSION"),
+                crate::fingerprint::stamp(&exe, true)
+            )
+        });
+        format!("{}\n{}\n", *BUILD, crate::php::sha1(text))
+    }
+
+    fn encode(&self, out: &mut Writer) -> Option<()> {
+        match &self.stamp {
+            None => out.byte(0),
+            Some(None) => out.byte(1),
+            Some(Some(m)) => {
+                out.byte(2);
+                out.str(m)?;
+            }
+        }
+        for value in [&self.advisories, &self.filter] {
+            out.opt(value.as_ref().map(Value::to_string).as_deref())?;
+        }
+        out.count(self.keys.len())?;
+        for key in &self.keys {
+            out.str(key)?;
+        }
+        let Some(packages) = &self.packages else {
+            out.byte(0);
+            return Some(());
+        };
+        out.byte(1);
+        out.count(packages.len())?;
+        for (name, versions) in packages {
+            out.str(name)?;
+            out.count(versions.len())?;
+            for v in versions {
+                out.str(&v.pretty)?;
+                out.result(v.normalized.as_deref().map_err(String::as_str))?;
+                match &v.alias {
+                    Ok(alias) => {
+                        out.byte(0);
+                        out.opt(alias.as_deref())?;
+                    }
+                    Err(e) => {
+                        out.byte(1);
+                        out.str(e)?;
+                    }
+                }
+                out.count(v.fields.len())?;
+                for &(key, start, end) in &v.fields {
+                    for n in [key, start, end] {
+                        out.0.extend_from_slice(&n.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Option<Parsed> {
+        let stamp = match r.byte()? {
+            0 => None,
+            1 => Some(None),
+            2 => Some(Some(r.str()?)),
+            _ => return None,
+        };
+        let mut json = || -> Option<Option<Value>> {
+            Some(match r.opt()? {
+                Some(text) => Some(serde_json::from_str(&text).ok()?),
+                None => None,
+            })
+        };
+        let (advisories, filter) = (json()?, json()?);
+        let keys = (0..r.u32()?).map(|_| r.str()).collect::<Option<Vec<_>>>()?;
+        let packages = match r.byte()? {
+            0 => None,
+            1 => {
+                let mut packages = HashMap::new();
+                for _ in 0..r.u32()? {
+                    let name = r.str()?;
+                    let mut versions = vec![];
+                    for _ in 0..r.u32()? {
+                        let pretty = r.str()?;
+                        let normalized = r.result()?;
+                        let alias = match r.byte()? {
+                            0 => Ok(r.opt()?),
+                            1 => Err(r.str()?),
+                            _ => return None,
+                        };
+                        let fields = (0..r.u32()?)
+                            .map(|_| Some((r.u32()?, r.u32()?, r.u32()?)))
+                            .collect::<Option<Vec<_>>>()?;
+                        versions.push(Ver {
+                            pretty,
+                            normalized,
+                            alias,
+                            fields,
+                        });
+                    }
+                    packages.insert(name, versions);
+                }
+                Some(packages)
+            }
+            _ => return None,
+        };
+        r.0.is_empty().then_some(Parsed {
+            stamp,
+            packages,
+            keys,
+            advisories,
+            filter,
+        })
+    }
+}
+
+/// `Parsed`'s encoding: little-endian `u32` counts and lengths, a tag byte before each choice.
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn byte(&mut self, b: u8) {
+        self.0.push(b);
+    }
+
+    fn count(&mut self, n: usize) -> Option<()> {
+        self.0
+            .extend_from_slice(&u32::try_from(n).ok()?.to_le_bytes());
+        Some(())
+    }
+
+    fn str(&mut self, s: &str) -> Option<()> {
+        self.count(s.len())?;
+        self.0.extend_from_slice(s.as_bytes());
+        Some(())
+    }
+
+    fn opt(&mut self, s: Option<&str>) -> Option<()> {
+        match s {
+            None => self.byte(0),
+            Some(s) => {
+                self.byte(1);
+                self.str(s)?;
+            }
+        }
+        Some(())
+    }
+
+    fn result(&mut self, r: std::result::Result<&str, &str>) -> Option<()> {
+        let (tag, s) = match r {
+            Ok(s) => (0, s),
+            Err(s) => (1, s),
+        };
+        self.byte(tag);
+        self.str(s)
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let (head, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(head)
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn str(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).ok()
+    }
+
+    #[expect(
+        clippy::option_option,
+        reason = "None: not a choice; Some(None): no string"
+    )]
+    fn opt(&mut self) -> Option<Option<String>> {
+        match self.byte()? {
+            0 => Some(None),
+            1 => Some(Some(self.str()?)),
+            _ => None,
+        }
+    }
+
+    fn result(&mut self) -> Option<std::result::Result<String, String>> {
+        match self.byte()? {
+            0 => Some(Ok(self.str()?)),
+            1 => Some(Err(self.str()?)),
+            _ => None,
+        }
+    }
 }
 
 #[expect(
@@ -283,24 +632,40 @@ fn fetch_file(
     cache: Option<PathBuf>,
     cached: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>> {
-    apply(url, cache, ask(fetcher, url, cached))
+    Ok(apply(url, cache, ask(fetcher, url, cached, None))?.map(|got| got.0))
 }
 
 /// Sends the request for a metadata file, conditional on the cached copy's stamp, without touching the cache.
-fn ask(fetcher: &Fetcher, url: &str, cached: Option<Vec<u8>>) -> Answer {
-    let (cached, since) = match cached.and_then(|t| last_modified(&t).map(|m| (t, m))) {
-        Some((text, since)) => (Some(text), since),
-        None => (None, None),
+/// `known` is what Pun's cache had worked out from the cached copy, stamp included.
+fn ask(fetcher: &Fetcher, url: &str, cached: Option<Vec<u8>>, known: Option<Parsed>) -> Answer {
+    let stamp = match &known {
+        Some(parsed) => parsed.stamp.clone(),
+        None => cached.as_deref().and_then(last_modified),
+    };
+    let (cached, since) = match (cached, stamp) {
+        (Some(text), Some(since)) => (Some(text), since),
+        _ => (None, None),
     };
     Answer {
         response: fetcher.metadata(url, since.as_deref()),
+        known: known.filter(|_| cached.is_some()),
         cached,
     }
 }
 
-/// The file an answer gives, refreshing the cache with it as Composer does when it reads the file.
-fn apply(url: &str, cache: Option<PathBuf>, answer: Answer) -> Result<Option<Vec<u8>>> {
-    let Answer { cached, response } = answer;
+/// The file an answer gives, refreshing the cache with it as Composer does when it reads the file. When that is the
+/// cached copy, what Pun's cache had worked out from it comes along.
+fn apply(
+    url: &str,
+    cache: Option<PathBuf>,
+    answer: Answer,
+) -> Result<Option<(Vec<u8>, Option<Parsed>)>> {
+    let Answer {
+        cached,
+        known,
+        response,
+    } = answer;
+    let cached = cached.map(|text| (text, known));
     let response = match response {
         Ok(r) => r,
         Err(_) if cached.is_some() => return Ok(cached),
@@ -324,7 +689,7 @@ fn apply(url: &str, cache: Option<PathBuf>, answer: Answer) -> Result<Option<Vec
                 // The cache is best effort, as Composer's: a failed write only costs a download next time.
                 let _ = crate::fetch::store(&path, &text);
             }
-            Ok(Some(text))
+            Ok(Some((text, None)))
         }
     }
 }
@@ -371,16 +736,31 @@ fn fetch_all(fetcher: &Fetcher, jobs: Vec<Job>) -> Vec<(String, Done)> {
                         .expect("a job")
                         .take()
                         .expect("each job runs once");
+                    let kept = fetcher.parsed_cache().zip(path.clone());
                     let answer = answer.unwrap_or_else(|| {
                         let cached = path.as_ref().and_then(|p| std::fs::read(p).ok());
-                        ask(fetcher, &url, cached)
+                        let known = (kept.as_ref().zip(cached.as_deref()))
+                            .and_then(|((dir, path), text)| Parsed::load(dir, path, text));
+                        ask(fetcher, &url, cached, known)
                     });
                     let done = if read {
-                        Done::Read(apply(&url, path, answer).and_then(|text| {
-                            (text.map(|t| serde_json::from_slice::<File>(&t)))
-                                .transpose()
-                                .with_context(|| format!("{} is not valid metadata", redact(&url)))
-                        }))
+                        let file = |(text, known): (Vec<u8>, Option<Parsed>)| -> Result<File> {
+                            let parsed = if let Some(parsed) = known {
+                                parsed
+                            } else {
+                                let parsed = Parsed::of(&text).with_context(|| {
+                                    format!("{} is not valid metadata", redact(&url))
+                                })?;
+                                if let Some((dir, path)) = &kept {
+                                    parsed.save(dir, path, &text);
+                                }
+                                parsed
+                            };
+                            Ok(File { text, parsed })
+                        };
+                        Done::Read(
+                            apply(&url, path, answer).and_then(|got| got.map(file).transpose()),
+                        )
                     } else {
                         Done::Held(answer)
                     };
@@ -456,6 +836,11 @@ impl<'a> RawVersion<'a> {
 
     fn remove(&mut self, key: &str) {
         self.0.retain(|(k, _)| k != key);
+    }
+
+    /// Each field's name and JSON text.
+    fn pairs(&self) -> Vec<(&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_ref(), v.get())).collect()
     }
 }
 
@@ -548,22 +933,22 @@ const LOADED_FIELDS: &[&str] = &[
 ];
 
 /// The `fields` of a raw version, parsed, in the version's order.
-fn materialize(version: &RawVersion<'_>, fields: &[&str]) -> Result<Map<String, Value>> {
-    (version.0.iter())
-        .filter(|(k, _)| fields.contains(&k.as_ref()))
-        .map(|(k, v)| Ok((k.to_string(), serde_json::from_str(v.get())?)))
+fn materialize(version: &[(&str, &str)], fields: &[&str]) -> Result<Map<String, Value>> {
+    (version.iter())
+        .filter(|(k, _)| fields.contains(k))
+        .map(|(k, v)| Ok(((*k).to_string(), serde_json::from_str(v)?)))
         .collect()
 }
 
 /// The JSON a package from this repository keeps (`Package::data`): the version's fields without
 /// `transport-options`, and the repository's `notification-url` when the version has none, each value as the
 /// metadata wrote it.
-fn version_text(version: &RawVersion<'_>, notify: Option<&str>) -> Result<std::sync::Arc<str>> {
+fn version_text(version: &[(&str, &str)], notify: Option<&str>) -> Result<std::sync::Arc<str>> {
     let mut fields = vec![];
-    for (k, v) in version.0.iter().filter(|(k, _)| k != "transport-options") {
-        fields.push(format!("{}:{}", serde_json::to_string(k)?, v.get()));
+    for (k, v) in version.iter().filter(|(k, _)| *k != "transport-options") {
+        fields.push(format!("{}:{v}", serde_json::to_string(k)?));
     }
-    if let Some(n) = notify.filter(|_| version.get("notification-url").is_none()) {
+    if let Some(n) = notify.filter(|_| !version.iter().any(|(k, _)| *k == "notification-url")) {
         fields.push(format!(
             "\"notification-url\":{}",
             serde_json::to_string(n)?
@@ -608,28 +993,25 @@ impl Repository for ComposerRepository<'_> {
         let decoded: Vec<Option<Result<_>>> = (wanted.par_iter())
             .map(|(file, name, constraint)| {
                 let data = self.files.get(file)?.as_ref()?;
-                let minified = data.minified.as_deref() == Some("composer/2.0");
+                let versions = data.parsed.packages.as_ref()?.get(name)?;
 
                 let (mut local, mut order) = (vec![], vec![]);
-                let mut take = |raw: &RawVersion<'_>| -> Result<()> {
-                    let pretty = raw_str(raw, "version").unwrap_or_default();
-                    let normalized = match raw_str(raw, "version_normalized") {
-                        Some(v) if v != "9999999-dev" => v,
-                        _ => normalize(&pretty)?,
-                    };
-                    let known = loaded.get(name).is_some_and(|l| l.contains(&normalized));
-                    let branch = pretty.starts_with("dev-") || pretty.ends_with("-dev");
+                let mut take = |v: &Ver| -> Result<()> {
+                    let normalized = v.normalized.as_deref().map_err(Error::msg)?;
+                    let known = loaded.get(name).is_some_and(|l| l.contains(normalized));
+                    let branch = v.pretty.starts_with("dev-") || v.pretty.ends_with("-dev");
                     let alias = if branch && !known {
-                        branch_alias(&materialize(raw, &["version", "extra"])?).map(|a| a.0)
+                        v.alias.clone().map_err(Error::msg)?
                     } else {
                         None
                     };
-                    if known || !acceptable(constraint, name, &normalized, alias, stabilities) {
+                    if known || !acceptable(constraint, name, normalized, alias, stabilities) {
                         return Ok(());
                     }
                     // The fields `load` reads; the rest stays text.
-                    let read = materialize(raw, LOADED_FIELDS)?;
-                    let text = version_text(raw, notify.as_deref())?;
+                    let fields = data.fields(v)?;
+                    let read = materialize(&fields, LOADED_FIELDS)?;
+                    let text = version_text(&fields, notify.as_deref())?;
                     let loaded = load_with(&read, text, Origin::Repository(index), &mut local)
                         .with_context(|| {
                             format!("Could not load packages in {} from {file}", redact(url))
@@ -637,7 +1019,7 @@ impl Repository for ComposerRepository<'_> {
                     order.extend(loaded);
                     Ok(())
                 };
-                let expanded = raw_versions(data.packages.as_ref()?, name, minified, &mut take)?;
+                let expanded = versions.iter().try_for_each(&mut take);
                 Some(expanded.map(|()| (local, order)))
             })
             .collect();
@@ -682,6 +1064,7 @@ impl Repository for ComposerRepository<'_> {
                 continue;
             };
             for a in (data
+                .parsed
                 .advisories
                 .as_ref()
                 .and_then(Value::as_array)
@@ -703,6 +1086,7 @@ impl Repository for ComposerRepository<'_> {
                 continue;
             };
             for (list, entries) in data
+                .parsed
                 .filter
                 .as_ref()
                 .and_then(Value::as_object)
@@ -1100,6 +1484,112 @@ mod tests {
         let cache = dir.join(format!("repo/{}", cache_name(&base)));
         assert!(cache.join("provider-acme~util.json").exists());
         assert!(!cache.join("provider-acme~minified.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What Pun works out from a metadata file is kept in its own cache, never in Composer's, and is used only for
+    /// the text it came from: a cached file changed behind Pun's back (the server still answers 304) gives the lock
+    /// that file gives without the kept parse, as Composer reads the file it has.
+    #[test]
+    fn parsed_metadata_follows_composers_cached_file() {
+        let (base, seen, _) = serve(&[]);
+        let dir = scratch("parsed");
+        let (composer, pun) = (dir.join("composer"), dir.join("pun"));
+        let kept = |cache: &Path| {
+            Fetcher::new(
+                Some(cache.to_path_buf()),
+                crate::fetch::Auth::default(),
+                false,
+            )
+            .with_parsed_cache(Some(pun.clone()))
+        };
+        let manifest = manifest(&base, json!({"acme/lib": "^1.0", "acme/minified": "^2.0"}));
+        let first = update(&kept(&composer), &manifest).unwrap();
+        let repo = composer.join(format!("repo/{}", cache_name(&base)));
+        let listing = |d: &Path| {
+            let mut names: Vec<String> = (std::fs::read_dir(d).unwrap())
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let composer_files = listing(&repo);
+        assert!(
+            (composer_files.iter()).all(|f| Path::new(f).extension() == Some("json".as_ref())),
+            "{composer_files:?}"
+        );
+        assert_eq!(
+            listing(&pun).len(),
+            composer_files.len() - 1,
+            "one per metadata file"
+        );
+
+        // Read back from Pun's cache: the same lock, and Composer's files as they were.
+        let bytes = |d: &Path| -> Vec<Vec<u8>> {
+            (listing(d).iter())
+                .map(|f| std::fs::read(d.join(f)).unwrap())
+                .collect()
+        };
+        let before = bytes(&repo);
+        assert_eq!(update(&kept(&composer), &manifest).unwrap(), first);
+        assert_eq!(bytes(&repo), before);
+        assert_eq!(listing(&pun).len(), composer_files.len() - 1);
+
+        // Composer's copy loses acme/minified 2.1.0; the server still says it is not modified.
+        let file = repo.join("provider-acme~minified.json");
+        let mut edited: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let versions = edited["packages"]["acme/minified"].as_array_mut().unwrap();
+        versions.retain(|v| v["version"] != "2.1.0");
+        // As long as the file was, so only its contents tell the two apart.
+        let padding = " ".repeat(std::fs::read(&file).unwrap().len());
+        std::fs::write(&file, format!("{edited}{padding}")).unwrap();
+        let plain = dir.join("plain");
+        crate::fetch::link_path(composer.to_str().unwrap(), &dir, &plain, true).unwrap();
+        requests(&seen);
+        let without = update(
+            &Fetcher::new(Some(plain), crate::fetch::Auth::default(), false),
+            &manifest,
+        )
+        .unwrap();
+        assert!(
+            requests(&seen)
+                .iter()
+                .all(|r| r.1.is_some() || r.0 == "/packages.json")
+        );
+        assert_ne!(without, first);
+        assert_eq!(update(&kept(&composer), &manifest).unwrap(), without);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The kept form reads back as the parse it was written from, for every fixture file and for a version whose
+    /// normalization fails.
+    #[test]
+    fn parsed_metadata_round_trips() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/composer-repo/p2/acme");
+        let broken = br#"{"packages": {"a/a": [{"version": "not a version!"}, {"version": "dev-main", "extra": {"branch-alias": {"dev-main": "2.x-dev"}}}]}, "filter": {"malware": []}}"#;
+        let mut texts: Vec<Vec<u8>> = (std::fs::read_dir(root).unwrap())
+            .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        texts.push(broken.to_vec());
+        for text in texts {
+            let parsed = Parsed::of(&text).unwrap();
+            let mut out = Writer(vec![]);
+            parsed.encode(&mut out).unwrap();
+            assert_eq!(Parsed::decode(&mut Reader(&out.0)), Some(parsed));
+        }
+        let parsed = Parsed::of(broken).unwrap();
+        let versions = &parsed.packages.as_ref().unwrap()["a/a"];
+        assert!(versions[0].normalized.is_err());
+        assert_eq!(
+            versions[1].alias,
+            Ok(Some("2.9999999.9999999.9999999-dev".into()))
+        );
+        let dir = scratch("kept");
+        let path = dir.join("provider-a~a.json");
+        parsed.save(&dir, &path, broken);
+        assert_eq!(Parsed::load(&dir, &path, broken), Some(parsed));
+        assert_eq!(Parsed::load(&dir, &path, b"{}"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
