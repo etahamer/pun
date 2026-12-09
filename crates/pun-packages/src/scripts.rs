@@ -34,6 +34,12 @@ pub struct Runner {
     path: String,
     env: Vec<(String, Option<String>)>,
     stack: Vec<String>,
+    /// `COMPOSER_SKIP_SCRIPTS`: the events whose scripts don't run.
+    skip: Vec<String>,
+    /// `COMPOSER_BINARY` for the commands: the `composer` on the PATH, resolved, as `@composer` runs it.
+    composer: Option<String>,
+    /// `SHELL_VERBOSITY` as the commands inherit it, before `-q`/`-v`.
+    shell_verbosity: i8,
 }
 
 impl Runner {
@@ -51,10 +57,7 @@ impl Runner {
             bin_dir: bin_dir.to_string(),
             manifest: manifest.clone(),
             dev_mode,
-            php: which(
-                &php_binary(env("PHP_BINARY")),
-                &env("PATH").unwrap_or_default(),
-            ),
+            php: php_path(env("PHP_BINARY"), &env("PATH").unwrap_or_default()),
             echo: true,
             timeout: process_timeout(
                 manifest,
@@ -67,6 +70,22 @@ impl Runner {
             path: env("PATH").unwrap_or_default(),
             env: vec![],
             stack: vec![],
+            skip: (env("COMPOSER_SKIP_SCRIPTS").unwrap_or_default().split(','))
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+                .map(String::from)
+                .collect(),
+            composer: Some(which("composer", &env("PATH").unwrap_or_default()))
+                .filter(|c| c.contains('/'))
+                .map(|c| std::fs::canonicalize(&c).map_or(c, |p| p.to_string_lossy().into_owned())),
+            // Symfony Console's `configureIO`: -1, 1, 2 and 3 are kept; anything else is 0.
+            shell_verbosity: match env("SHELL_VERBOSITY").map(|v| php_int(&v)) {
+                Some(-1) => -1,
+                Some(1) => 1,
+                Some(2) => 2,
+                Some(3) => 3,
+                _ => 0,
+            },
         }
     }
 
@@ -93,6 +112,9 @@ impl Runner {
     }
 
     fn listeners(&self, event: &str) -> Vec<String> {
+        if self.skip.iter().any(|e| e == event) {
+            return vec![];
+        }
         match self.manifest.get("scripts").and_then(|s| s.get(event)) {
             Some(Value::String(s)) => vec![s.clone()],
             Some(Value::Array(items)) => items
@@ -289,6 +311,17 @@ impl Runner {
                 .stderr(std::process::Stdio::null());
         }
         c.env("PHP_BINARY", &self.php);
+        if let Some(composer) = &self.composer {
+            c.env("COMPOSER_BINARY", composer);
+        }
+        let verbosity = if self.quiet {
+            -1
+        } else if self.verbose {
+            self.shell_verbosity.max(1)
+        } else {
+            self.shell_verbosity
+        };
+        c.env("SHELL_VERBOSITY", verbosity.to_string());
         for (k, v) in &self.env {
             match v {
                 Some(v) => c.env(k, v),
@@ -565,9 +598,15 @@ fn which(program: &str, path: &str) -> String {
         .map_or_else(|| program.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
-fn php_binary(env: Option<String>) -> String {
-    env.filter(|p| !p.is_empty())
-        .unwrap_or_else(|| "php".into())
+/// The PHP that scripts run on and get as `PHP_BINARY`, as Symfony's `PhpExecutableFinder` finds it for
+/// Composer: the `PHP_BINARY` variable as given (looked up on the PATH when it isn't a path); else the PHP Composer
+/// runs on, whose `PHP_BINARY` constant is the interpreter's resolved path (`/usr/bin/php8.5`, not the `php` link).
+fn php_path(env: Option<String>, path: &str) -> String {
+    if let Some(php) = env.filter(|p| !p.is_empty()) {
+        return which(&php, path);
+    }
+    let php = which("php", path);
+    std::fs::canonicalize(&php).map_or(php, |p| p.to_string_lossy().into_owned())
 }
 
 fn quote(s: &str) -> String {
@@ -684,11 +723,11 @@ mod tests {
         );
         assert_eq!(quote("it's"), "'it'\\''s'");
         assert_eq!(
-            (php_binary(None), php_binary(Some(String::new()))),
+            (php_path(None, ""), php_path(Some(String::new()), "")),
             ("php".into(), "php".into())
         );
         assert_eq!(
-            php_binary(Some("/usr/bin/php8.4".into())),
+            php_path(Some("/usr/bin/php8.4".into()), ""),
             "/usr/bin/php8.4"
         );
         std::fs::remove_dir_all(&d).unwrap();

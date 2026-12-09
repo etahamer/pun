@@ -35,7 +35,9 @@
 //! returning the relation, a stored closure sent to a union, a macro over an `@method` tag) has the config and
 //! PHPStan run of PunDynamicStaticCallsTest. Type/PunFacadeStaticMethodsTest.json (`staticMethod.notFound` on a
 //! method that neither a facade's `@method` tags nor its root declare) has errors from PHPStan 2.3.7 with Larastan
-//! 3.15.0 at level 8 in a Laravel 13 app. Type/PunGenericScopeClosuresTest.json (closures sent to `where()` and
+//! 3.15.0 at level 8 in a Laravel 13 app. Type/PunModelStaticMethodsTest.json (`staticMethod.notFound` on a model's
+//! static call that its builder, custom builder and scopes don't declare, though Model has `__callStatic`) has errors
+//! from PHPStan 2.3.7 with Larastan 3.15.0 at level 8 in a Laravel 13.45.0 app. Type/PunGenericScopeClosuresTest.json (closures sent to `where()` and
 //! `whereHas()` in scopes generic in their model, where `builder-of<TModel, 'rel'>` holds a template) has errors from
 //! PHPStan 2.3.7 with Larastan 3.15.0 at level 8 in a Laravel 13 app. Type/PunObjectShapesTest.json (classes passed
 //! to an `object{...}` shape and a template bound to one: `@property` tags only with `__get`, Larastan's model
@@ -51,6 +53,9 @@
 //! Type/PunPaginatorThroughTest.json (`through()` on the paginators, whose `@return $this` reads its
 //! `@phpstan-this-out`) has its assertions and errors from PHPStan 2.3.7 with Larastan 3.15.0 at level 8 in a
 //! Laravel 13 app.
+//! Type/PunRequestValidateMacroTest.json (`Request::validate()`, a macro FoundationServiceProvider registers that
+//! the class also declares with `@method array validate()`: the macro's untyped closure wins, so the call is `mixed`)
+//! has its assertions and errors from PHPStan 2.3.7 with Larastan 3.15.0 at level 8 in a Laravel 13 app.
 //! Type/PunAuthContractsTest.json (methods on the Authenticatable, CanResetPassword and Authorizable contracts found
 //! on the auth model, as AuthsMethodsExtension finds them) has its assertions and errors from PHPStan 2.3.7 with
 //! Larastan 3.15.0 at level 8 in a Laravel 13 app whose first auth model also extends `Illuminate\Foundation\Auth\User`.
@@ -69,6 +74,9 @@
 //! Type/PunPackageViewsTest.json (`namespace::view` names a provider registers with `loadViewsFrom()`, here
 //! root/vendor/orchestra/testbench-core/laravel/app/Providers/PunViewsServiceProvider.php) has its errors from PHPStan
 //! 2.3.7 with Larastan 3.15.0 at level 8 in a Laravel 13 app whose registered provider loads the same views.
+//! Type/PunTestbenchViewsTest.json (views of a provider that root/testbench.yaml lists, beside one it doesn't, both in
+//! root/tests/application/app/Providers) has its errors from PHPStan 2.4.0 with Larastan 3.16.0 and Testbench 11 at
+//! level 6 in a package analysed from its own root with the same providers and views.
 //! Type/PunVendorMixinsTest.json (a mixin a discovered package's provider registers, its class found through the
 //! package's PSR-4 autoload: root/vendor/pun/vendor-mixins, listed in root/vendor/composer/installed.json) has its
 //! assertion from PHPStan 2.3.7 with Larastan 3.15.0 at level 8 in a Laravel 13 app with the same package installed.

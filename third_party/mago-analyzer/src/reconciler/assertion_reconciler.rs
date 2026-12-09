@@ -72,6 +72,36 @@ pub fn reconcile<A>(
 where
     A: Arena,
 {
+    let from_docblock = existing_var_type.is_some_and(TUnion::from_docblock);
+    let previous = std::mem::replace(&mut context.reconciling_docblock_type, from_docblock);
+    let mut result =
+        reconcile_existing(context, assertion, existing_var_type, key, inside_loop, span, can_report_issues, negated);
+    context.reconciling_docblock_type = previous;
+
+    let determined_by_assertion =
+        matches!(assertion, Assertion::IsType(_) | Assertion::IsIdentical(_) | Assertion::IsEqual(_))
+            && assertion
+                .get_type()
+                .is_some_and(|asserted| matches!(result.types.as_ref(), [atomic] if atomic == asserted));
+
+    result.set_from_docblock(from_docblock && !determined_by_assertion);
+
+    result
+}
+
+fn reconcile_existing<A>(
+    context: &mut Context<'_, '_, A>,
+    assertion: &Assertion,
+    existing_var_type: Option<&TUnion>,
+    key: Option<&[u8]>,
+    inside_loop: bool,
+    span: Option<&Span>,
+    can_report_issues: bool,
+    negated: bool,
+) -> TUnion
+where
+    A: Arena,
+{
     let codebase = context.codebase;
     let is_negation = assertion.is_negation();
 
@@ -515,10 +545,21 @@ where
         return false;
     }
 
-    (context.codebase.interface_exists(first_name.as_bytes())
-        && context.codebase.is_inheritable(second_name.as_bytes()))
-        || (context.codebase.interface_exists(second_name.as_bytes())
-            && context.codebase.is_inheritable(first_name.as_bytes()))
+    let is_interface_or_trait = |name: Word| {
+        context.codebase.interface_exists(name.as_bytes()) || context.codebase.trait_exists(name.as_bytes())
+    };
+
+    (is_interface_or_trait(first_name) && context.codebase.is_inheritable(second_name.as_bytes()))
+        || (is_interface_or_trait(second_name) && context.codebase.is_inheritable(first_name.as_bytes()))
+        || ((context.codebase.is_instance_of(first_name.as_bytes(), second_name.as_bytes())
+            || context.codebase.is_instance_of(second_name.as_bytes(), first_name.as_bytes()))
+            && can_expression_types_be_identical(
+                context.codebase,
+                &TUnion::from_atomic(TAtomic::Object(TObject::Named(first.clone()))),
+                &TUnion::from_atomic(TAtomic::Object(TObject::Named(second.clone()))),
+                true,
+                false,
+            ))
 }
 
 /// Pun: whether `child` is an instance of `parent` for `CodebaseMetadata::is_instance_of()` only through its
@@ -669,16 +710,10 @@ where
     ) && !atomic_comparison_results.is_only_accepted
         && !contained_only_through_requirement(context.codebase, second_type, first_type)
     {
-        let second_type = if let Some(replacement) = atomic_comparison_results.replacement_atomic_type {
-            replacement
-        } else {
-            second_type.clone()
-        };
-
         return intersect_contained_atomic_with_another(
             context,
             first_type,
-            &second_type,
+            second_type,
             atomic_comparison_results.type_coerced.unwrap_or(false),
         );
     }
@@ -692,16 +727,10 @@ where
         &mut atomic_comparison_results,
     ) && !atomic_comparison_results.is_only_accepted
     {
-        let type_1_atomic = if let Some(replacement) = atomic_comparison_results.replacement_atomic_type {
-            replacement
-        } else {
-            first_type.clone()
-        };
-
         return intersect_contained_atomic_with_another(
             context,
             second_type,
-            &type_1_atomic,
+            first_type,
             atomic_comparison_results.type_coerced.unwrap_or(false),
         );
     }
@@ -1252,17 +1281,18 @@ where
             None
         }
         _ => {
+            let non_empty = first_list.non_empty || second_list.non_empty;
             if let Some(element_type) = element_type {
                 return Some(TAtomic::Array(TArray::List(TList {
                     callable,
                     known_elements: None,
                     element_type: Arc::new(element_type),
-                    non_empty: true,
+                    non_empty,
                     known_count: None,
                 })));
             }
 
-            None
+            (!non_empty).then(|| TAtomic::Array(TArray::Keyed(TKeyedArray::new())))
         }
     }
 }
@@ -1280,6 +1310,7 @@ where
         (Some(first), Some(second)) => Some(Arc::new(intersect_atomic_with_atomic(context, first, second)?)),
         (first, second) => first.clone().or_else(|| second.clone()),
     };
+    let non_empty = first_keyed_array.non_empty || second_keyed_array.non_empty;
     let parameters = match (&first_keyed_array.parameters, &second_keyed_array.parameters) {
         (Some(first_parameters), Some(second_parameters)) => {
             let key = intersect_union_with_union(context, &first_parameters.0, &second_parameters.0);
@@ -1287,6 +1318,9 @@ where
 
             if let (Some(key), Some(value)) = (key, value) {
                 Some((Arc::new(key), Arc::new(value)))
+            } else if !non_empty && first_keyed_array.known_items.is_none() && second_keyed_array.known_items.is_none()
+            {
+                return Some(TAtomic::Array(TArray::Keyed(TKeyedArray::new())));
             } else {
                 return None;
             }
@@ -1321,7 +1355,7 @@ where
                 callable,
                 known_items: Some(intersected_items.into()),
                 parameters,
-                non_empty: true,
+                non_empty,
                 known_non_list,
             })))
         }
@@ -1340,7 +1374,7 @@ where
                 callable,
                 known_items: Some(second_known_items),
                 parameters,
-                non_empty: true,
+                non_empty,
                 known_non_list,
             })))
         }
@@ -1359,7 +1393,7 @@ where
                 callable,
                 known_items: Some(first_known_items),
                 parameters,
-                non_empty: true,
+                non_empty,
                 known_non_list,
             })))
         }
@@ -1367,7 +1401,7 @@ where
             callable,
             known_items: None,
             parameters,
-            non_empty: true,
+            non_empty,
             known_non_list,
         }))),
     }

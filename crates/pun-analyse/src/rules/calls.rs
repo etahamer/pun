@@ -518,10 +518,13 @@ pub(super) fn check_static_method<'arena>(
         {
             return;
         }
+        // Larastan's ModelForwardsCallsExtension finds a model's static call only on its builder, which `method_of`
+        // below resolves, so a model's `__callStatic` accepts nothing more (#299).
         if !known
             && (c.level == 0
                 || call.is_some()
                     && c.larastan.is_some()
+                    && !super::larastan::is_model(c, class)
                     && !super::larastan::facade_root_lacks(c, class, name.value))
             && members::method(c, class, b"__callStatic").is_some()
             || call.is_some()

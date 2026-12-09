@@ -1,0 +1,21 @@
+{
+    "test": "Type/PunRequestValidateMacroTest",
+    "configs": [
+        "tests/Type/data/config-with-migrations.neon"
+    ],
+    "cases": [
+        {
+            "file": "tests/Type/data/pun-request-validate-macro.php",
+            "declares": [
+                "punrequestvalidatemacro\\render",
+                "punrequestvalidatemacro\\store",
+                "punrequestvalidatemacro\\test"
+            ],
+            "asserts": [
+                11,
+                12
+            ],
+            "errors": []
+        }
+    ]
+}

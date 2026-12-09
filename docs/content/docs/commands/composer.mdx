@@ -38,6 +38,9 @@ For `dump-autoload` (alias `dumpautoload`):
 | `--no-plugins` | Skip Composer plugins. |
 | `--ignore-platform-req=<req>` | Leave one requirement out of `platform_check.php`. |
 | `--ignore-platform-reqs` | Write no `platform_check.php`. |
+| `--dry-run` | Build the autoloader and report it, but write no file. |
+| `--strict-psr` | Exit 1 when a class breaks its PSR-0 or PSR-4 rule. Needs `-o` or `-a`. |
+| `--strict-ambiguous` | Exit 2 when a class is in two files, or two paths differ only in case. Needs `-o` or `-a`. |
 
 For `run-script` (alias `run`):
 
@@ -49,6 +52,7 @@ For `run-script` (alias `run`):
 | `--no-dev` | Run with `COMPOSER_DEV_MODE=0`. |
 | `--timeout=<seconds>` | Stop each command after this many seconds; `0` never stops one. Default: `config.process-timeout`, else 300. |
 | `--no-plugins` | Skip Composer plugins. |
+| `--no-scripts` | Load no scripts, so none is defined to run. |
 
 For `exec`:
 
@@ -59,7 +63,8 @@ For `exec`:
 | `-q`, `--quiet` | Print nothing, not even what the binary prints, but the line about a binary that failed. |
 | `-v`, `-vv`, `-vvv` | Print the command before it runs. Pun prints no further debug output. |
 | `--ansi`, `--no-ansi` | Colour the list and the error line, or don't; `--ansi` wins when both are given. By default each of stdout and stderr is coloured on a terminal. |
-| `--no-plugins`, `--no-scripts`, `--no-cache` | Taken, as in Composer. They change nothing here. |
+| `--no-cache` | The binary sees `COMPOSER_CACHE_DIR=/dev/null`. |
+| `--no-plugins`, `--no-scripts` | Taken, as in Composer. They change nothing here. |
 
 For every command, before or after its name:
 
@@ -67,6 +72,9 @@ For every command, before or after its name:
 | --- | --- |
 | `-d`, `--working-dir=<dir>` | Run in `<dir>`. |
 | `-n`, `--no-interaction` | Ask nothing: `run-script` without a script name exits 2, `exec` without a binary lists the binaries. |
+| `-q`, `-v`, `--ansi`, `--no-cache`, ... | Composer's [global options](/docs/commands/install#composers-global-options). |
+
+`pun composer install`, `update`, `require`, `remove` and their aliases (`i`, `u`, `upgrade`, `r`, `rm`, `uninstall`) are the top-level commands.
 
 A script also runs as `pun composer <script>`, or by a name from `scripts-aliases`, as in Composer. That form takes `--dev`, `--no-dev`, `--no-plugins`, `-d` and `-n`, and, like Composer, stops reading at the first option it doesn't know: that option and every word after it are dropped, unless they follow `--`. Scripts named after a Composer event, such as `post-autoload-dump`, or after a Composer command or its alias, such as `show` or `i`, run only through `run-script`. A Composer command's name also wins over a script's alias.
 
@@ -83,7 +91,7 @@ A script also runs as `pun composer <script>`, or by a name from `scripts-aliase
 `run-script`:
 
 - Runs the script's commands as Composer does: `/bin/sh` with `vendor/bin` first on the `PATH`, `@php` (a bare name such as `@php phpstan` is found on that `PATH`), `@composer`, `@putenv`, references to other scripts with `@<name>`, `@additional_args`, and PHP callbacks such as `Foo\Bar::baz`.
-- Sets `COMPOSER_DEV_MODE` and `PHP_BINARY` for each command.
+- Sets `COMPOSER_DEV_MODE`, `PHP_BINARY`, `COMPOSER_BINARY` and `SHELL_VERBOSITY` for each command, and skips the events `COMPOSER_SKIP_SCRIPTS` lists.
 - Runs the listeners of allowed Composer plugins for the script's event.
 - Stops a command that runs longer than Composer's `process-timeout` (300 seconds unless `--timeout`, `COMPOSER_PROCESS_TIMEOUT`, composer.json's or the global Composer config's `config.process-timeout` says otherwise; `Composer\Config::disableProcessTimeout` turns it off) and exits 2.
 - Without a script name, in a terminal, asks which script to run.
@@ -99,7 +107,7 @@ A script also runs as `pun composer <script>`, or by a name from `scripts-aliase
 
 ## Limitations
 
-- Only `dump-autoload`, `run-script` and `exec` exist. Any other command exits 2.
+- Besides `install`, `update`, `require` and `remove`, only `dump-autoload`, `run-script` and `exec` exist. Any other command exits 2.
 - `exec` doesn't take Composer's `--help`, `--version` or `--profile` after the binary: put them before `exec`, or after `--` for the binary.
 - `run-script` without a script name outside a terminal exits 2.
 
@@ -108,6 +116,6 @@ A script also runs as `pun composer <script>`, or by a name from `scripts-aliase
 | Code | Meaning |
 | --- | --- |
 | 0 | Written, or the script or binary succeeded. |
-| 1 | Written, but a package is missing from `vendor/`. |
-| 2 | Unknown command or script, or another error. |
+| 1 | Written, but a package is missing from `vendor/`, or `--strict-psr` found a violation. |
+| 2 | Unknown command or script, `--strict-ambiguous` found an ambiguous class or path, or another error. |
 | other | `run-script` and `exec`: the failed script's or binary's exit code, as in Composer. |

@@ -2,6 +2,12 @@ use pun_tokens::php_compat::var_export_string;
 use serde_json::Value;
 use std::fmt::Write;
 
+/// PHP's `(bool)` of an environment variable, as Composer reads its flags (`(bool) Platform::getEnv(...)`): set,
+/// and neither empty nor `0`.
+pub fn truthy(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 pub fn md5(bytes: &[u8]) -> String {
     use md5::Digest;
     md5::Md5::digest(bytes)

@@ -164,7 +164,13 @@ fn should_inherit_docblock_type(
             return false;
         };
 
-        let parent_docblock_type = &parent_docblock.type_union;
+        let mut flattened_type;
+        let mut parent_docblock_type = &parent_docblock.type_union;
+        if parent_docblock_type.types.iter().any(TAtomic::is_conditional) {
+            flattened_type = parent_docblock_type.clone();
+            expander::expand_union(codebase, &mut flattened_type, &expander::TypeExpansionOptions::default());
+            parent_docblock_type = &flattened_type;
+        }
 
         if covariant {
             let child_contained_in_parent_docblock = union_comparator::is_contained_by(
@@ -655,6 +661,7 @@ struct MethodInheritance {
     return_type: Option<TypeMetadata>,
     params_to_inherit: Vec<bool>,
     param_types: Vec<Option<(TUnion, Span, bool)>>,
+    param_out_types: Vec<Option<TypeMetadata>>,
     template_types: Option<TemplateTypes>,
     thrown_types: Option<Vec<TypeMetadata>>,
     clear_inferred_assertions: bool,
@@ -848,7 +855,7 @@ fn resolve_method_inheritance(
     let child_class = codebase.class_likes.get(&class_name)?;
 
     let parent_template_params = child_class.template_extended_parameters.get(&parent_class);
-    let template_result = parent_template_params.filter(|parameters| !parameters.is_empty()).map(|parent_params| {
+    let mut template_result = parent_template_params.filter(|parameters| !parameters.is_empty()).map(|parent_params| {
         let mut template_result = TemplateResult::default();
         for (template_name, concrete_type) in parent_params {
             template_result.add_lower_bound(
@@ -860,42 +867,34 @@ fn resolve_method_inheritance(
         template_result
     });
 
-    // A child method that declares its own templates: an inherited type's parent method template is the child's
-    // template of the same name, as PHPStan's TemplateTypeMap resolves templates by name.
-    let method_templates = codebase.function_likes.get(&child_method_id).and_then(|child_method| {
-        let mut result = TemplateResult::default();
-        for (name, template) in &child_method.template_types {
-            let Some(parent_template) = parent_template_types.get(name) else {
+    if let Some(child_method) = codebase.function_likes.get(&child_method_id) {
+        for (template_name, parent_template) in parent_template_types {
+            let Some(child_template) = child_method.template_types.get(template_name) else {
                 continue;
             };
-            result.add_lower_bound(
-                *name,
+
+            template_result.get_or_insert_with(TemplateResult::default).add_lower_bound(
+                *template_name,
                 parent_template.defining_entity,
-                TUnion::from_atomic(TAtomic::GenericParameter(TGenericParameter {
-                    parameter_name: *name,
-                    constraint: Arc::new(template.constraint.clone()),
-                    defining_entity: template.defining_entity,
-                    intersection_types: None,
-                })),
+                TUnion::from_atomic(TAtomic::GenericParameter(TGenericParameter::new(
+                    *template_name,
+                    Arc::new(child_template.constraint.clone()),
+                    child_template.defining_entity,
+                ))),
             );
         }
-        (!result.lower_bounds.is_empty()).then_some(result)
-    });
+    }
 
     let substitute_type = |metadata: &TypeMetadata| {
-        let type_union = if let Some(template_result) = template_result.as_ref() {
+        if let Some(template_result) = template_result.as_ref() {
             inferred_type_replacer::replace(&metadata.type_union, template_result, codebase)
         } else {
             metadata.type_union.clone()
-        };
-        match method_templates.as_ref() {
-            Some(method_templates) => inferred_type_replacer::replace(&type_union, method_templates, codebase),
-            None => type_union,
         }
     };
 
     let parent_return_type = parent_return_type.map(|metadata| {
-        if template_result.is_some() || method_templates.is_some() {
+        if template_result.is_some() {
             Cow::Owned(TypeMetadata {
                 type_union: substitute_type(metadata),
                 span: metadata.span,
@@ -994,6 +993,7 @@ fn resolve_method_inheritance(
 
     if !should_inherit_return
         && !params_to_inherit.iter().any(|inherit| *inherit)
+        && !parent_parameters.iter().any(|parameter| parameter.out_type.is_some())
         && !should_inherit_templates
         && !should_inherit_thrown
         && !should_inherit_assertions
@@ -1021,6 +1021,18 @@ fn resolve_method_inheritance(
                 .map(|metadata| {
                     (substitute_type(metadata), metadata.span, metadata.from_docblock || parent_method.flags.is_built_in())
                 })
+        })
+        .collect();
+
+    let substituted_param_out_types: Vec<Option<TypeMetadata>> = parent_parameters
+        .iter()
+        .map(|parameter| {
+            parameter.out_type.as_ref().map(|metadata| TypeMetadata {
+                type_union: substitute_type(metadata),
+                span: metadata.span,
+                from_docblock: true,
+                inferred: true,
+            })
         })
         .collect();
 
@@ -1122,6 +1134,7 @@ fn resolve_method_inheritance(
         return_type: narrowed_return,
         params_to_inherit,
         param_types: substituted_param_types,
+        param_out_types: substituted_param_out_types,
         template_types: parent_templates_to_apply,
         thrown_types: parent_thrown_to_apply,
         clear_inferred_assertions: should_clear_inferred_assertions,
@@ -1147,6 +1160,15 @@ fn apply_method_inheritance(codebase: &mut CodebaseMetadata, inheritance: Method
         {
             child_param.type_metadata = Some(TypeMetadata { type_union, span, from_docblock, inferred: true });
             child_param.add_null_from_null_default();
+        }
+    }
+
+    for (child_param, parent_out_type) in child_method.parameters.iter_mut().zip(inheritance.param_out_types) {
+        if let Some(parent_out_type) = parent_out_type
+            && child_param.out_type.is_none()
+            && !child_param.type_metadata.as_ref().is_some_and(|metadata| metadata.from_docblock && !metadata.inferred)
+        {
+            child_param.out_type = Some(parent_out_type);
         }
     }
 

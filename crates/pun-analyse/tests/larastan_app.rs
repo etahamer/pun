@@ -229,3 +229,100 @@ fn bootstrap_container_bindings() {
         dumped("NunoMaduro\\Collision\\Adapters\\Laravel\\ExceptionHandler")
     );
 }
+
+/// A package analysed from its own root: Larastan boots the Testbench skeleton, whose config/auth.php reads
+/// `AUTH_MODEL`, which testbench.yaml's `env` sets (`auth()` resolved through the core aliases of the larastan-app
+/// fixture's Application.php). PHPStan 2.4.0 with Larastan 3.16.0 and Testbench 11 in a Laravel 13.45.0 package dumps `Acme\Widget\Tests\Fixtures\User|null` with the variable, and without it
+/// `Illuminate\Foundation\Auth\User|null` and the undefined method.
+#[test]
+fn testbench_auth_model() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/larastan-app");
+    let analyse = |env: bool| {
+        let root =
+            std::env::temp_dir().join(format!("pun-testbench-auth-{env}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skeleton = root.join("vendor/orchestra/testbench-core/laravel");
+        let framework = skeleton.join("vendor/laravel/framework/src/Illuminate/Foundation");
+        for dir in [
+            framework.clone(),
+            skeleton.join("bootstrap"),
+            skeleton.join("config"),
+            root.join("src"),
+            root.join("tests/Fixtures"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::copy(
+            fixture.join("vendor/laravel/framework/src/Illuminate/Foundation/Application.php"),
+            framework.join("Application.php"),
+        )
+        .unwrap();
+        std::fs::write(skeleton.join("bootstrap/app.php"), "<?php\n").unwrap();
+        std::fs::write(
+            skeleton.join("config/auth.php"),
+            "<?php\n\nreturn [\n    'defaults' => [\n        'guard' => env('AUTH_GUARD', 'web'),\n    ],\n    'guards' => [\n        'web' => [\n            'driver' => 'session',\n            'provider' => 'users',\n        ],\n    ],\n    'providers' => [\n        'users' => [\n            'driver' => 'eloquent',\n            'model' => env('AUTH_MODEL', Illuminate\\Foundation\\Auth\\User::class),\n        ],\n    ],\n];\n",
+        )
+        .unwrap();
+        let yaml = if env {
+            "providers:\n  - Acme\\Widget\\WidgetServiceProvider\nenv:\n  - AUTH_MODEL='Acme\\Widget\\Tests\\Fixtures\\User'\n"
+        } else {
+            "providers:\n  - Acme\\Widget\\WidgetServiceProvider\n"
+        };
+        std::fs::write(root.join("testbench.yaml"), yaml).unwrap();
+        std::fs::write(
+            root.join("tests/Fixtures/User.php"),
+            "<?php\n\nnamespace Acme\\Widget\\Tests\\Fixtures;\n\nfinal class User extends \\Illuminate\\Foundation\\Auth\\User\n{\n    public function isEditor(): bool\n    {\n        return true;\n    }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/Greeting.php"),
+            "<?php\n\nnamespace Acme\\Widget;\n\nfunction probe(): ?bool\n{\n    \\PHPStan\\dumpType(auth()->user());\n    return auth()->user()?->isEditor();\n}\n",
+        )
+        .unwrap();
+        let mut parameters = Array::new();
+        parameters.set(Key::from("level"), Parameter::Int(6));
+        parameters.set(Key::from("noModelMake"), Parameter::Bool(true));
+        parameters.set(
+            Key::from("fileExtensions"),
+            Parameter::Array(Array::list([Parameter::str("php")])),
+        );
+        let mut project = Project::from_config(&root, &parameters);
+        project.analysed = vec![
+            root.join("src/Greeting.php"),
+            root.join("tests/Fixtures/User.php"),
+        ];
+        project.scanned = vec![
+            fixture.join("laravel.php"),
+            framework.join("Application.php"),
+        ];
+        let got: Vec<_> = (run(&project).unwrap().into_iter())
+            .map(|e| (e.line, e.identifier, e.message))
+            .collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        got
+    };
+    assert_eq!(
+        analyse(true),
+        [(
+            7,
+            "phpstan.dumpType".to_string(),
+            "Dumped type: Acme\\Widget\\Tests\\Fixtures\\User|null".to_string()
+        )]
+    );
+    assert_eq!(
+        analyse(false),
+        [
+            (
+                7,
+                "phpstan.dumpType".to_string(),
+                "Dumped type: Illuminate\\Foundation\\Auth\\User|null".to_string()
+            ),
+            (
+                8,
+                "method.notFound".to_string(),
+                "Call to an undefined method Illuminate\\Foundation\\Auth\\User::isEditor()."
+                    .to_string()
+            )
+        ]
+    );
+}

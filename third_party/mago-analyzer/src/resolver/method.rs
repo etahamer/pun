@@ -184,9 +184,12 @@ where
     A: Arena,
 {
     let was_inside_general_use = block_context.flags.inside_general_use();
+    let was_inside_isset = block_context.flags.inside_isset();
     block_context.flags.set_inside_general_use(true);
+    block_context.flags.set_inside_isset(was_inside_isset && is_null_safe);
     let result = object.analyze(context, block_context, artifacts);
     block_context.flags.set_inside_general_use(was_inside_general_use);
+    block_context.flags.set_inside_isset(was_inside_isset);
     result?;
 
     resolve_method_targets_after_receiver(
@@ -365,10 +368,7 @@ pub(crate) fn resolve_method_targets_after_receiver<'ctx, 'ast, 'arena, A: Arena
                         let has_method_assertion = type_has_method_assertion(obj_type, method_name_bytes);
 
                         if !has_method_assertion {
-                            let has_incomplete_hierarchy = context
-                                .codebase
-                                .get_class_like_by_name(classname)
-                                .is_some_and(ClassLikeMetadata::has_incomplete_hierarchy);
+                            let has_incomplete_hierarchy = has_incomplete_hierarchy(context.codebase, obj_type);
 
                             if resolved_magic_call_method.is_empty() {
                                 let identifier = FunctionLikeIdentifier::Method(classname, method_name);
@@ -1390,6 +1390,24 @@ fn type_has_method_assertion(object_type: &TObject, method_name: &[u8]) -> bool 
         }),
         _ => false,
     }
+}
+
+pub(crate) fn has_incomplete_hierarchy(codebase: &CodebaseMetadata, object_type: &TObject) -> bool {
+    // Pun: an unknown class is `class.notFound` with an `*ERROR*` result in PHPStan, not an incomplete hierarchy
+    object_type.get_name().is_some_and(|name| {
+        codebase.get_class_like_by_name(name).is_some_and(ClassLikeMetadata::has_incomplete_hierarchy)
+    }) || object_type.get_intersection_types().is_some_and(|types| {
+        types.iter().any(|atomic| match atomic {
+            TAtomic::Object(object) => has_incomplete_hierarchy(codebase, object),
+            TAtomic::GenericParameter(parameter) => {
+                parameter.constraint.types.iter().any(
+                    |atomic| matches!(atomic, TAtomic::Object(object) if has_incomplete_hierarchy(codebase, object)),
+                )
+            }
+            TAtomic::Reference(_) => true,
+            _ => false,
+        })
+    })
 }
 
 pub(crate) fn collect_mixin_types(
