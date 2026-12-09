@@ -714,6 +714,66 @@ fn build_prelude(php_version: u32) -> (CodebaseMetadata, SymbolReferences) {
             span,
         ));
     }
+    // A built-in method whose stub returns a plain `array`, or `array|false`, takes PHPStan's arrays, with the same
+    // `false` when the stub has it, as a built-in function does (`ZipArchive::statIndex()`'s shape).
+    for ((class, name), method) in &mut metadata.function_likes {
+        if class.is_empty() || !method.flags.is_built_in() {
+            continue;
+        }
+        let Some(declared) = method
+            .return_type_metadata
+            .as_ref()
+            .or(method.return_type_declaration_metadata.as_ref())
+        else {
+            continue;
+        };
+        let (array, falsable) = match declared.type_union.types.as_ref() {
+            [TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array))] => {
+                (array, false)
+            }
+            [
+                TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array)),
+                other,
+            ]
+            | [
+                other,
+                TAtomic::Array(mago_codex::ttype::atomic::array::TArray::Keyed(array)),
+            ] if other.is_false() => (array, true),
+            _ => continue,
+        };
+        if array.known_items.is_some()
+            || array.non_empty
+            || !array
+                .parameters
+                .as_ref()
+                .is_some_and(|(k, v)| k.is_array_key() && v.is_mixed())
+        {
+            continue;
+        }
+        let Some([variant]) = builtins
+            .classes
+            .get(&String::from_utf8_lossy(class.as_bytes()).to_ascii_lowercase())
+            .and_then(|class| {
+                class
+                    .methods
+                    .get(&String::from_utf8_lossy(name.as_bytes()).to_ascii_lowercase())
+            })
+            .map(|method| method.variants.as_slice())
+        else {
+            continue;
+        };
+        let span = declared.span;
+        if let Some(reflected) = crate::larastan::config::type_from_text(variant.ret.as_bytes())
+            .filter(|t| {
+                t.types
+                    .iter()
+                    .all(|atomic| atomic.is_array() || (falsable && atomic.is_false()))
+                    && t.types.iter().any(TAtomic::is_false) == falsable
+            })
+        {
+            method.return_type_metadata = Some(TypeMetadata::new(reflected, span));
+        }
+    }
     for ((class, name), constructor) in &mut metadata.function_likes {
         if !name.as_bytes().eq_ignore_ascii_case(b"__construct") {
             continue;

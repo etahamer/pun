@@ -1,0 +1,19 @@
+{
+ "general": [],
+ "errors": [
+  {
+   "file": "returns.php",
+   "line": 9,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{name: string, index: int, crc: int, size: int, mtime: int, comp_size: int, comp_method: int, encryption_method: int}|false",
+   "tip": null
+  },
+  {
+   "file": "returns.php",
+   "line": 10,
+   "identifier": "phpstan.dumpType",
+   "message": "Dumped type: array{name: string, index: int, crc: int, size: int, mtime: int, comp_size: int, comp_method: int, encryption_method: int}|false",
+   "tip": null
+  }
+ ]
+}
