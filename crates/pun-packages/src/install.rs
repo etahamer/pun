@@ -6,7 +6,7 @@ use crate::fetch::{Fetcher, link_path, remove, unpack};
 use crate::fingerprint::{self, Pending, Recorded};
 use crate::installed::{Installed, installed_json, installed_php, read_installed, root};
 use crate::lock::{Lock, LockedPackage, content_hash};
-use crate::paths::normalize;
+use crate::paths::{self, normalize};
 use crate::php::{md5, sha1};
 use crate::plugin_host;
 use crate::plugins;
@@ -94,11 +94,17 @@ fn config_path(base: &str, value: &str, vendor: &str) -> String {
     })
 }
 
+/// `config.vendor-dir` and `config.bin-dir`, which `COMPOSER_VENDOR_DIR` and `COMPOSER_BIN_DIR` override as
+/// `Config::get` reads them (an empty variable is taken as unset, not as the project's root).
 pub fn dirs(base: &str, manifest: &Map<String, Value>) -> Dirs {
     let config = manifest.get("config").and_then(Value::as_object);
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (vendor_env, bin_env) = (env("COMPOSER_VENDOR_DIR"), env("COMPOSER_BIN_DIR"));
     let get = |k: &str| config.and_then(|c| config_str(c, k));
-    let vendor = config_path(base, get("vendor-dir").unwrap_or("vendor"), "");
-    let bin = config_path(base, get("bin-dir").unwrap_or("{$vendor-dir}/bin"), &vendor);
+    let vendor = vendor_env.as_deref().or(get("vendor-dir"));
+    let vendor = config_path(base, vendor.unwrap_or("vendor"), "");
+    let bin = bin_env.as_deref().or(get("bin-dir"));
+    let bin = config_path(base, bin.unwrap_or("{$vendor-dir}/bin"), &vendor);
     Dirs { vendor, bin }
 }
 
@@ -330,10 +336,14 @@ fn fingerprint_inputs(
     let _ = writeln!(s, "{}", fingerprint::stamp(&exe, true));
     let _ = writeln!(
         s,
-        "{}\n{}\n{}",
+        "{}\n{:?}\n{}\n{}",
         project.dir_str,
+        project.dirs,
         Value::Object(manifest.clone()),
-        fingerprint::stamp(&project.dir.join("composer.lock"), true)
+        fingerprint::stamp(
+            &(project.dir).join(paths::lock_file(&paths::composer_file(env))),
+            true
+        )
     );
     let _ = writeln!(
         s,
@@ -599,6 +609,7 @@ fn download(
         .num_threads(threads)
         .build()
         .map_err(Error::msg)?;
+    let mirror = crate::php::truthy(env("COMPOSER_MIRROR_PATH_REPOS").as_deref());
     let results: Vec<Result<bool>> = pool.install(|| {
         (todo.par_iter())
             .map(|&i| {
@@ -606,7 +617,7 @@ fn download(
                 let Some(path) = &p.path else {
                     return Ok(false);
                 };
-                place(fetcher, store, &p.package, base, Path::new(path))
+                place(fetcher, store, &p.package, base, Path::new(path), mirror)
                     .with_context(|| format!("installing {}", p.name()))
             })
             .collect()
@@ -818,6 +829,8 @@ fn verify_once(
             (&lock.settings, &lock.packages, &lock.packages_dev),
             probe,
             (o.no_dev, format!("{:?}", o.ignore_platform)),
+            // The root's version, which the check takes from `COMPOSER_ROOT_VERSION` without composer.json's.
+            std::env::var("COMPOSER_ROOT_VERSION").ok(),
         );
         let text = serde_json::to_vec(&inputs).expect("JSON values serialize");
         cache.join("verified").join("v1").join(sha1(&text))
@@ -994,6 +1007,7 @@ fn place(
     package: &LockedPackage,
     base: &Path,
     target: &Path,
+    mirror_paths: bool,
 ) -> Result<bool> {
     let dist = package.dist();
     match dist.and_then(|d| d.get("type")).and_then(Value::as_str) {
@@ -1002,8 +1016,11 @@ fn place(
                 .and_then(|d| d.get("url"))
                 .and_then(Value::as_str)
                 .context("path dist without a url")?;
-            let mirror = (package.get("transport-options")).and_then(|t| t.get("symlink"))
-                == Some(&Value::Bool(false));
+            // `PathDownloader::computeAllowedStrategies`: `symlink` decides, else `COMPOSER_MIRROR_PATH_REPOS`.
+            let mirror = match (package.get("transport-options")).and_then(|t| t.get("symlink")) {
+                Some(Value::Bool(symlink)) => !symlink,
+                _ => mirror_paths,
+            };
             link_path(url, base, target, mirror)?;
             Ok(false)
         }

@@ -36,7 +36,9 @@ Update also takes every [`pun install`](/docs/commands/install#options) option.
 
 - Reads Packagist and the `composer`, `package` and `path` repositories in `composer.json`.
 - Picks the newest versions that fit `composer.json` and this PHP.
-- Writes `composer.lock`, then runs `pun install`.
+- Writes `composer.lock`, then runs `pun install`. A lock whose content doesn't change is not written again.
+- With `config.bump-after-update` (`true`, `"dev"` or `"no-dev"`), raises the requirements of the packages it installed or updated to their new versions in `composer.json`, as `composer bump` does.
+- Reads `COMPOSER_PREFER_STABLE`, `COMPOSER_PREFER_LOWEST`, `COMPOSER_MINIMAL_CHANGES`, `COMPOSER_WITH_DEPENDENCIES` and `COMPOSER_WITH_ALL_DEPENDENCIES` as the matching options, and the [install variables](/docs/commands/install#environment-variables).
 - Runs `pre-update-cmd` and `post-update-cmd`.
 - If requirements clash, lists the conflicts and writes nothing.
 

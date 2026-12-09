@@ -167,8 +167,12 @@ impl Lock {
     }
 
     pub fn read(root: &Path) -> Result<Option<Lock>> {
-        let path = root.join("composer.lock");
-        match std::fs::read_to_string(&path) {
+        Lock::read_file(&root.join("composer.lock"))
+    }
+
+    /// The lock at `path`, which `COMPOSER` names after its composer.json; `None` when there is none.
+    pub fn read_file(path: &Path) -> Result<Option<Lock>> {
+        match std::fs::read_to_string(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("can't read {}", path.display())),
             Ok(text) => Lock::from_composer_lock(&text)
