@@ -97,6 +97,11 @@ impl Store {
         Some(sha256(id.as_bytes()))
     }
 
+    /// Whether the store holds an entry for `key` (it may still turn out stale when it is linked).
+    pub fn has(&self, key: &str) -> bool {
+        self.root.join(&key[..2]).join(key).is_dir()
+    }
+
     /// Links the entry `key` into `target`, extracting it first with `fill` (which unpacks into the directory it is
     /// given) when the store does not have it. True when the store had it.
     pub fn place(

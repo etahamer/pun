@@ -599,18 +599,36 @@ fn download(
         .num_threads(threads)
         .build()
         .map_err(Error::msg)?;
-    let results: Vec<Result<bool>> = pool.install(|| {
-        (todo.par_iter())
-            .map(|&i| {
+    // The longest jobs start first, so the last one to finish starts early: archives to download, then the
+    // largest of those to extract from Composer's cache, then the packages the store holds. The results stay in
+    // the lock's order.
+    let mut order: Vec<(usize, usize)> = todo.iter().copied().enumerate().collect();
+    order.sort_by_cached_key(|&(_, i)| {
+        let p = &packages[i].package;
+        let stored = (store.zip(Store::key(p))).is_some_and(|(s, key)| s.has(&key));
+        std::cmp::Reverse(if stored {
+            0
+        } else {
+            fetcher
+                .cached_archive_size(p)
+                .map_or(u64::MAX, |size| size + 1)
+        })
+    });
+    let mut results: Vec<(usize, Result<bool>)> = pool.install(|| {
+        (order.into_iter().par_bridge())
+            .map(|(at, i)| {
                 let p = &packages[i];
                 let Some(path) = &p.path else {
-                    return Ok(false);
+                    return (at, Ok(false));
                 };
-                place(fetcher, store, &p.package, base, Path::new(path))
-                    .with_context(|| format!("installing {}", p.name()))
+                let placed = place(fetcher, store, &p.package, base, Path::new(path))
+                    .with_context(|| format!("installing {}", p.name()));
+                (at, placed)
             })
             .collect()
     });
+    results.sort_by_key(|r| r.0);
+    let results = results.into_iter().map(|r| r.1);
     let mut errors = vec![];
     for r in results {
         match r {
