@@ -195,7 +195,7 @@ pub fn install(
     }
     let before = previous(Path::new(&project.dirs.vendor))?;
     let isolate = o.cache.is_some() && o.link != LinkMode::Hardlink;
-    let todo = compare(&packages, &before, isolate, &mut report);
+    let todo = compare(&mut packages, &before, isolate, &mut report);
     if o.prefer_source
         && let Some(p) = (todo.iter().map(|&i| &packages[i])).find(|p| {
             p.package
@@ -566,17 +566,18 @@ fn previous(vendor: &Path) -> Result<IndexMap<String, LockedPackage>> {
         .collect())
 }
 
-/// Counts each package as kept, updated or added; the indexes of the ones to place. With `isolate` (the clone and
-/// copy link modes), a kept package whose files are still hardlinked, from an install in the hardlink mode, is
-/// placed again so that its files stop being shared.
+/// Counts each package as kept, updated or added; the indexes of the ones to place. A kept package takes its
+/// installed.json entry back, as Composer's local repository keeps the package it loaded when the transaction leaves
+/// it alone. With `isolate` (the clone and copy link modes), a kept package whose files are still hardlinked, from an
+/// install in the hardlink mode, is placed again so that its files stop being shared.
 fn compare(
-    packages: &[Installed],
+    packages: &mut [Installed],
     before: &IndexMap<String, LockedPackage>,
     isolate: bool,
     report: &mut Report,
 ) -> Vec<usize> {
     let mut todo = vec![];
-    for (i, p) in packages.iter().enumerate() {
+    for (i, p) in packages.iter_mut().enumerate() {
         let name = p.name();
         let present = p.path.as_ref().is_none_or(|path| Path::new(path).exists());
         match before.get(&name) {
@@ -586,6 +587,7 @@ fn compare(
                     && old.version() == p.package.version() =>
             {
                 report.kept += 1;
+                p.package = old.clone();
                 if isolate
                     && p.path
                         .as_ref()
@@ -686,7 +688,15 @@ fn remove_stale(
         let changed = todo.iter().any(|&i| packages[i].name() == *name);
         if gone || changed {
             for bin in old.bins() {
-                remove_file(&Path::new(&dirs.bin).join(bin.rsplit('/').next().unwrap_or(bin)))?;
+                // PHP's `basename`: trailing slashes don't count, so `bin/` is `bin`, never the bin dir itself.
+                let base = bin
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default();
+                if !base.is_empty() {
+                    remove_file(&Path::new(&dirs.bin).join(base))?;
+                }
             }
         }
         if gone {
@@ -697,6 +707,12 @@ fn remove_stale(
                     match store {
                         Some(store) => store.discard(Path::new(&dir))?,
                         None => remove(Path::new(&dir))?,
+                    }
+                    // `LibraryInstaller::uninstall`: the vendor's directory goes too once it is empty.
+                    if name.find('/').is_some_and(|at| at > 0)
+                        && let Some(parent) = Path::new(&dir).parent()
+                    {
+                        let _ = std::fs::remove_dir(parent);
                     }
                 }
             }

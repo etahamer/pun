@@ -241,6 +241,8 @@ fn autoloader_and_bin_corner_cases_match_composer() {
     let legacy = (missing.packages.iter_mut())
         .find(|p| p["name"] == "acme/legacy")
         .unwrap();
+    // Composer reads a kept package's autoload from installed.json, so only a new version brings the lock's in.
+    legacy.0["version"] = "2.0.1".into();
     legacy.0["autoload"]["classmap"] = serde_json::json!(["code/", "gone/"]);
     assert_eq!(
         try_run(&tmp, &missing, &o).unwrap_err().to_string(),
@@ -426,6 +428,47 @@ fn lock_changes_plugins_and_failures() {
     };
     let report = run(&tmp, &plugins, &no_plugins);
     assert!(!tmp.join("vendor/pest-plugins.json").exists() && report.warnings.is_empty());
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Composer 2.11.2 after an update: a package the transaction leaves alone keeps the installed.json entry it was
+/// loaded from (no newer lock metadata), and uninstalling a vendor's last package removes that vendor's directory.
+#[test]
+fn kept_packages_keep_their_entry_and_an_emptied_vendor_dir_goes() {
+    use std::io::Write;
+    let tmp = std::env::temp_dir().join(format!("pun-install-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy(&Path::new(FIXTURES).join("project"), &tmp);
+    let lock =
+        Lock::from_composer_lock(&std::fs::read_to_string(tmp.join("composer.lock")).unwrap())
+            .unwrap();
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    w.start_file("solo-1/src/S.php", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(b"<?php class S {}\n").unwrap();
+    let zip = w.finish().unwrap().into_inner();
+    let url = "https://repo.solo.test/solo.zip";
+    let cache = tmp.join("cache/files/solo/zipped");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join(format!("{}.zip", pun_packages::php::sha1(url.as_bytes()))),
+        &zip,
+    )
+    .unwrap();
+    let mut first = lock.clone();
+    first.packages.push(LockedPackage(serde_json::json!({"name": "solo/zipped", "version": "1.0.0", "dist": {"type": "zip", "url": url, "shasum": pun_packages::php::sha1(&zip)}}).as_object().unwrap().clone()));
+    run(&tmp, &first, &Options::default());
+    assert!(tmp.join("vendor/solo/zipped/src/S.php").exists());
+
+    let mut later = lock;
+    (later.packages[0].0).insert("homepage".into(), "https://lib.acme.test".into());
+    let report = run(&tmp, &later, &Options::default());
+    assert_eq!(report.removed, ["solo/zipped"]);
+    assert!(!tmp.join("vendor/solo").exists());
+    assert!(tmp.join("vendor/acme/lib").exists());
+    let installed = std::fs::read_to_string(tmp.join("vendor/composer/installed.json")).unwrap();
+    assert!(installed.contains("\"name\": \"acme/lib\""));
+    assert!(!installed.contains("lib.acme.test"));
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 
