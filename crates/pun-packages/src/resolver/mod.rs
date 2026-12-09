@@ -36,6 +36,9 @@ pub struct Options {
     pub prefer_lowest: bool,
     pub minimal_changes: bool,
     pub ignore_platform: IgnorePlatform,
+    /// `update --with` and `--patch-only`: each package of the name in the pool must match every constraint given
+    /// for it, else it leaves the pool with its aliases (Composer's temporary constraints).
+    pub temporary: Vec<(String, Constraint)>,
 }
 
 pub struct Resolution {
@@ -284,6 +287,7 @@ pub fn resolve(
         .map(|n| n.to_ascii_lowercase())
         .collect();
     request.transitive = options.transitive;
+    request.temporary.clone_from(&options.temporary);
     let mut policy = Policy {
         prefer_stable: options.prefer_stable
             || manifest.get("prefer-stable") == Some(&Value::Bool(true)),

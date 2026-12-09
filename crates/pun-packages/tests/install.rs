@@ -442,6 +442,7 @@ fn a_kept_dump_keeps_bytes_that_are_not_utf8() {
         }],
         classes: 1,
         warnings: vec![],
+        ambiguous: 0,
     };
     dumped.save(&file, "key");
     assert_eq!(Dumped::load(&file, "key").unwrap().files, dumped.files);
