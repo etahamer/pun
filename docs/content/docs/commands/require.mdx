@@ -3,7 +3,7 @@ title: pun require
 description: Add a package.
 ---
 
-Add a package to `composer.json`, then install it.
+Add a package to `composer.json`, then install it. Also runs as `pun r` and `pun composer require`.
 
 ## Usage
 
@@ -25,8 +25,13 @@ pun require --dev pestphp/pest
 | `--sort-packages` | Keep the list sorted. |
 | `--no-update` | Only edit `composer.json`. |
 | `-p`, `--package=<member>` | Edit this [workspace](/docs/guides/workspaces) member. |
+| `--dry-run` | Show the changes, write nothing. |
+| `--fixed` | Write the exact version instead of `^major.minor`. Only for a `project`, or with `--dev`. |
+| `--update-no-dev` | Install without the dev packages afterwards. |
+| `-w`, `--update-with-dependencies` | Also update the packages' dependencies. Without it, only the named packages are updated, as in Composer. |
+| `-W`, `--update-with-all-dependencies` | Also update their dependencies, including your own requirements. |
 
-Require also takes the [`pun update`](/docs/commands/update#options) options (except `--dry-run`) and the [`pun install`](/docs/commands/install#options) options.
+Require also takes the [`pun update`](/docs/commands/update#options) resolution options and the [`pun install`](/docs/commands/install#options) options.
 
 ## What happens
 

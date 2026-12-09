@@ -282,6 +282,8 @@ pub enum Transitive {
 #[derive(Debug, Default)]
 pub struct Request {
     pub requires: IndexMap<String, Constraint>,
+    /// The temporary constraints (see `Options::temporary`).
+    pub temporary: Vec<(String, Constraint)>,
     pub fixed: Vec<usize>,
     pub locked: Vec<usize>,
     pub lock: Option<Vec<usize>>,
@@ -550,11 +552,40 @@ impl<'a> PoolBuilder<'a> {
         while !self.to_load.is_empty() {
             self.load_marked(&mut arena, repositories, request)?;
         }
+        self.apply_temporary(&arena, request);
         let packages: Vec<usize> = self.packages.values().copied().collect();
         let (packages, removed) = self.filter(&arena, packages, repositories, request)?;
         let mut pool = Pool::new(arena, packages, self.unacceptable);
         pool.removed = removed;
         Ok(pool)
+    }
+
+    /// `PoolBuilder::buildPool`'s temporary constraints: a package (with its aliases) leaves the pool when neither it
+    /// nor an alias of it matches a constraint given for one of its names.
+    fn apply_temporary(&mut self, arena: &[Package], request: &Request) {
+        if request.temporary.is_empty() {
+            return;
+        }
+        let ids: Vec<usize> = self.packages.values().copied().collect();
+        let mut dropped = HashSet::new();
+        for &p in &ids {
+            if arena[p].alias_of.is_some() {
+                continue;
+            }
+            let family: Vec<usize> = (ids.iter().copied())
+                .filter(|&q| q == p || arena[q].alias_of == Some(p))
+                .collect();
+            for name in arena[p].names(true) {
+                for (_, constraint) in request.temporary.iter().filter(|(n, _)| n == name) {
+                    let found = (family.iter())
+                        .any(|&q| constraint.matches(&Constraint::exact(&arena[q].version)));
+                    if !found {
+                        dropped.extend(family.iter().copied());
+                    }
+                }
+            }
+        }
+        self.packages.retain(|_, p| !dropped.contains(p));
     }
 
     #[expect(clippy::type_complexity, reason = "the kept and the removed packages")]

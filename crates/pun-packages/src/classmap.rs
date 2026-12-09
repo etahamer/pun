@@ -391,6 +391,59 @@ impl ClassMap {
             .collect()
     }
 
+    /// `ClassMap::findAmbiguousFolders` without a duplicates filter: how many folders of the mapped paths have
+    /// another spelling that differs only in ASCII case.
+    pub fn ambiguous_folders(&self) -> usize {
+        static ROOT: LazyLock<Regex> =
+            LazyLock::new(|| re(r"(?i)^(?:[0-9a-z]{2,}+:(?://(?:[a-z]:)?)?|[a-z]:)"));
+        let mut paths: Vec<String> = (self.map.iter().map(|(_, p)| p))
+            .chain(self.ambiguous.iter().flat_map(|(_, p)| p))
+            .map(|p| p.replace('\\', "/"))
+            .collect();
+        paths.sort();
+        let mut first: HashMap<String, String> = HashMap::new();
+        let mut variants: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut previous = "";
+        for path in &paths {
+            let common = (path.bytes().zip(previous.bytes()))
+                .take_while(|(a, b)| a == b)
+                .count();
+            // `strrpos($path, '/', $common - strlen($path) - 1)`: the last `/` at or before `common - 1`.
+            let skip_until = if common > 0 {
+                path.as_bytes()[..common]
+                    .iter()
+                    .rposition(|&b| b == b'/')
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            previous = path;
+            let folded = path.to_ascii_lowercase();
+            let root = (ROOT.find(path.as_bytes()).ok().flatten()).map_or(0, |m| m.end());
+            let mut offset = 0;
+            for name in path.split('/') {
+                let end = offset + name.len();
+                if !name.is_empty() && end > root && end > skip_until {
+                    let prefix = &folded[..end];
+                    match first.get(prefix) {
+                        None => {
+                            first.insert(prefix.to_string(), path[..end].to_string());
+                        }
+                        Some(f) if f.get(offset..) != Some(name) => {
+                            variants
+                                .entry(prefix.to_string())
+                                .or_default()
+                                .insert(name.to_string());
+                        }
+                        Some(_) => {}
+                    }
+                }
+                offset = end + 1;
+            }
+        }
+        variants.len()
+    }
+
     pub fn scan_all(&mut self, jobs: &[Job], cwd: &str) -> Result<()> {
         let listed: Vec<Result<Listing>> = jobs.par_iter().map(list).collect();
         let mut unique: HashMap<&Path, usize> = HashMap::new();

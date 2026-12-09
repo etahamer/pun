@@ -2090,6 +2090,7 @@ dependencies = [
  "clap",
  "dialoguer",
  "flate2",
+ "libc",
  "libmimalloc-sys",
  "mago-database",
  "md-5",

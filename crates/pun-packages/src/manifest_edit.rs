@@ -574,9 +574,405 @@ pub fn name_version_pairs(args: &[String]) -> Vec<(String, Option<String>)> {
     out
 }
 
+/// One interval of versions: its lower and its upper end, each `(version, inclusive)`.
+type Interval = ((String, bool), (String, bool));
+
+/// `Intervals::get` without the branch names: the versions `c` matches, as sorted, merged intervals.
+fn intervals(c: &crate::constraint::Constraint) -> Vec<Interval> {
+    use crate::constraint::{Constraint, Op};
+    let zero = || ("0.0.0.0-dev".to_string(), true);
+    let inf = || ("9223372036854775807.0.0.0".to_string(), false);
+    let list = match c {
+        Constraint::Single(op, v) if !v.starts_with("dev-") => {
+            let at = |inclusive| (v.clone(), inclusive);
+            match op {
+                Op::Eq => vec![(at(true), at(true))],
+                Op::Lt => vec![(zero(), at(false))],
+                Op::Le => vec![(zero(), at(true))],
+                Op::Gt => vec![(at(false), inf())],
+                Op::Ge => vec![(at(true), inf())],
+                Op::Ne => vec![(zero(), at(false)), (at(false), inf())],
+            }
+        }
+        Constraint::Any | Constraint::Single(..) => vec![(zero(), inf())],
+        Constraint::Multi(items, false) => items.iter().flat_map(intervals).collect(),
+        Constraint::Multi(items, true) => {
+            let mut acc = vec![(zero(), inf())];
+            for item in items {
+                let next = intervals(item);
+                acc = (acc.iter())
+                    .flat_map(|a| next.iter().map(move |b| intersect(a, b)))
+                    .flatten()
+                    .collect();
+            }
+            acc
+        }
+    };
+    merge(list)
+}
+
+/// Whether lower end `a` starts after lower end `b`.
+fn starts_after(a: &(String, bool), b: &(String, bool)) -> bool {
+    match crate::version::compare(&a.0, &b.0) {
+        0 => !a.1 && b.1,
+        c => c > 0,
+    }
+}
+
+/// Whether upper end `a` ends before upper end `b`.
+fn ends_before(a: &(String, bool), b: &(String, bool)) -> bool {
+    match crate::version::compare(&a.0, &b.0) {
+        0 => !a.1 && b.1,
+        c => c < 0,
+    }
+}
+
+fn intersect(a: &Interval, b: &Interval) -> Option<Interval> {
+    let low = if starts_after(&b.0, &a.0) { &b.0 } else { &a.0 };
+    let high = if ends_before(&b.1, &a.1) { &b.1 } else { &a.1 };
+    match crate::version::compare(&low.0, &high.0) {
+        c if c > 0 => None,
+        0 if !(low.1 && high.1) => None,
+        _ => Some((low.clone(), high.clone())),
+    }
+}
+
+fn merge(mut list: Vec<Interval>) -> Vec<Interval> {
+    list.sort_by(|a, b| {
+        if starts_after(&a.0, &b.0) {
+            Ordering::Greater
+        } else if starts_after(&b.0, &a.0) {
+            Ordering::Less
+        } else {
+            Ordering::Equal
+        }
+    });
+    let mut out: Vec<Interval> = vec![];
+    for i in list {
+        if let Some(last) = out.last_mut() {
+            let touches = match crate::version::compare(&i.0.0, &last.1.0) {
+                0 => i.0.1 || last.1.1,
+                c => c < 0,
+            };
+            if touches {
+                if ends_before(&last.1, &i.1) {
+                    last.1 = i.1;
+                }
+                continue;
+            }
+        }
+        out.push(i);
+    }
+    out
+}
+
+fn same_versions(a: &crate::constraint::Constraint, b: &crate::constraint::Constraint) -> bool {
+    let (a, b) = (intervals(a), intervals(b));
+    let end = |x: &(String, bool), y: &(String, bool)| {
+        crate::version::compare(&x.0, &y.0) == 0 && x.1 == y.1
+    };
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| end(&x.0, &y.0) && end(&x.1, &y.1))
+}
+
+/// Whether `c` names a branch (`Intervals::get`'s branch names).
+fn has_branch(c: &crate::constraint::Constraint) -> bool {
+    use crate::constraint::Constraint;
+    match c {
+        Constraint::Single(_, v) => v.starts_with("dev-"),
+        Constraint::Multi(items, _) => items.iter().any(has_branch),
+        Constraint::Any => false,
+    }
+}
+
+/// `VersionBumper::bumpRequirement`: `constraint` with its lower bound raised to `package`'s version (a locked
+/// package's JSON), such as `^1.0` and 1.2.1 to `^1.2.1`; the constraint itself when it can't be bumped.
+pub fn bump_requirement(constraint: &str, package: &Map<String, Value>) -> Result<String> {
+    use crate::constraint::{Constraint, parse};
+    use crate::version::{branch_alias, normalize};
+    static MAJOR: LazyLock<Regex> =
+        LazyLock::new(|| crate::version::re(r"^([1-9][0-9]*|0\.\d+).*"));
+    static SUFFIX: LazyLock<Regex> =
+        LazyLock::new(|| crate::version::re(r"(?:\.(?:0|9999999))+(-dev)?$"));
+    static SIMPLE: LazyLock<Regex> = LazyLock::new(|| crate::version::re(r"^\^\d+(\.\d+)*$"));
+    let keep = || Ok(constraint.to_string());
+    if constraint.starts_with("dev-") {
+        return keep();
+    }
+    let pretty = package.get("version").and_then(Value::as_str).unwrap_or("");
+    let mut version = normalize(pretty).unwrap_or_else(|_| pretty.to_string());
+    if version.starts_with("dev-") {
+        match branch_alias(package) {
+            Some((alias, _)) if alias != "9999999-dev" => version = alias,
+            _ => return keep(),
+        }
+    }
+    let parsed = parse(constraint)?;
+    if has_branch(&parsed) {
+        return keep();
+    }
+    let replace = |re: &Regex, with_group: bool| -> String {
+        match re.captures(version.as_bytes()).ok().flatten() {
+            Some(c) => {
+                let m = c.get(0).expect("the match");
+                let kept = if with_group {
+                    crate::version::group(&c, 1).to_string()
+                } else {
+                    String::new()
+                };
+                format!("{}{kept}{}", &version[..m.start()], &version[m.end()..])
+            }
+            None => version.clone(),
+        }
+    };
+    let major = replace(&MAJOR, true);
+    let without_suffix = replace(&SUFFIX, false);
+    let new_pretty = format!("^{without_suffix}");
+    if !SIMPLE.is_match(new_pretty.as_bytes()).unwrap_or(false) {
+        return keep();
+    }
+    // `major` goes into the pattern unescaped, as Composer's does.
+    let pattern = crate::version::re(&format!(
+        r"(?<=,| |\||^)(?P<c>\^v?{major}(?:\.\d+)*|~v?{major}(?:\.\d+){{1,3}}|v?{major}(?:\.[*x])+|>=v?\d+(?:\.\d+)*|\*)(?=,|$| |\||@)"
+    ));
+    let found: Vec<(usize, String)> = (pattern.captures_iter(constraint.as_bytes()).flatten())
+        .filter_map(|c| {
+            let m = c.name("c")?;
+            Some((m.start(), constraint[m.start()..m.end()].to_string()))
+        })
+        .collect();
+    if found.is_empty() {
+        return keep();
+    }
+    let mut modified = constraint.to_string();
+    for (at, m) in found.iter().rev() {
+        if m.starts_with(">=") {
+            let start = constraint[..*at].rfind('|').map_or(0, |i| i + 1);
+            let end = constraint[*at..]
+                .find('|')
+                .map_or(constraint.len(), |i| at + i);
+            let part = constraint[start..end].trim();
+            if !parse(part)?.matches(&Constraint::exact(&version)) {
+                continue;
+            }
+        }
+        let dots = m.matches('.').count();
+        let suffix = if dots == 2 && without_suffix.matches('.').count() == 1 {
+            ".0"
+        } else {
+            ""
+        };
+        let replacement = if m.starts_with('~') && dots != 1 {
+            let mut bits: Vec<&str> = without_suffix.split('.').collect();
+            bits.resize(bits.len().max(dots + 1), "0");
+            format!("~{}", bits[..=dots].join("."))
+        } else if m == "*" || m.starts_with(">=") {
+            format!(">={without_suffix}{suffix}")
+        } else {
+            format!("{new_pretty}{suffix}")
+        };
+        modified.replace_range(*at..at + m.len(), &replacement);
+    }
+    if same_versions(&parse(&modified)?, &parsed) {
+        return keep();
+    }
+    Ok(modified)
+}
+
+/// Which requirements `bump` raises: `bump-after-update`'s `dev` (require-dev only), `no-dev` (require only), or
+/// both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BumpScope {
+    All,
+    DevOnly,
+    NoDevOnly,
+}
+
+impl BumpScope {
+    /// The scope `config.bump-after-update` (or `--bump-after-update`'s value) asks for; `None` when it is off.
+    pub fn from_config(value: Option<&Value>) -> Option<BumpScope> {
+        match value? {
+            Value::Bool(false) | Value::Null => None,
+            Value::String(s) if s == "dev" => Some(BumpScope::DevOnly),
+            Value::String(s) if s == "no-dev" => Some(BumpScope::NoDevOnly),
+            Value::String(s) if s.is_empty() || s == "false" => None,
+            _ => Some(BumpScope::All),
+        }
+    }
+}
+
+/// `BumpCommand::doBump`: composer.json's `text` with each requirement in `scope` raised to the locked version of
+/// its package (`lock`, dev packages included), for the packages `filter` names (all when empty); and how many
+/// constraints changed. Platform requirements, and packages the lock doesn't hold by name, are left alone.
+pub fn bump(
+    text: &str,
+    lock: &crate::lock::Lock,
+    scope: BumpScope,
+    filter: &[String],
+) -> Result<(String, usize)> {
+    let manifest = parse_json(text)?;
+    let filter: Vec<String> = (filter.iter())
+        .map(|f| {
+            let end = f.find([':', '=', ' ']).unwrap_or(f.len());
+            f[..end].to_ascii_lowercase()
+        })
+        .collect();
+    let sections: &[&str] = match scope {
+        BumpScope::All => &["require", "require-dev"],
+        BumpScope::DevOnly => &["require-dev"],
+        BumpScope::NoDevOnly => &["require"],
+    };
+    let mut updates = vec![];
+    for section in sections {
+        let links = manifest.get(*section).and_then(Value::as_object);
+        for (name, constraint) in links.into_iter().flatten() {
+            let lower = name.to_ascii_lowercase();
+            let Some(constraint) = constraint.as_str() else {
+                continue;
+            };
+            if is_platform(&lower)
+                || !(filter.is_empty()
+                    || filter
+                        .iter()
+                        .any(|f| crate::version::name_matches(f, &lower)))
+            {
+                continue;
+            }
+            let Some(package) = lock.all().find(|p| p.name() == lower) else {
+                continue;
+            };
+            let bumped = bump_requirement(constraint, &package.0)?;
+            if bumped != constraint {
+                updates.push((*section, name.clone(), bumped));
+            }
+        }
+    }
+    let mut out = text.to_string();
+    for (section, name, constraint) in &updates {
+        out = json_set(&out, section, "", name, constraint, false)?;
+    }
+    Ok((out, updates.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// Composer 2.11.2's `VersionBumperTest::provideBumpRequirementTests`: (requirement, installed version,
+    /// expected, branch alias of the installed version or "").
+    #[test]
+    fn bump_requirement_matches_composer() {
+        for (requirement, version, want, alias) in [
+            ("^1.0", "1.2.1", "^1.2.1", ""),                 // upgrade caret
+            ("^v1.0", "1.2.1", "^1.2.1", ""),                // upgrade caret with v
+            ("^1.0", "1.0.0", "^1.0", ""),                   // skip trailing .0s
+            ("^1.2", "1.2.0", "^1.2", ""),                   // skip trailing .0s/2
+            ("^1.0.0", "1.2.0", "^1.2.0", ""), // preserve major.minor.patch format when installed minor is 0
+            ("^1.0.0", "1.2.1", "^1.2.1", ""), // preserve major.minor.patch format when installed minor is 1
+            ("^1.2 || ^2.3", "1.3.2", "^1.3.2 || ^2.3", ""), // preserve multi constraints
+            ("^1.2 || ^2.3", "2.4.0", "^1.2 || ^2.4", ""), // preserve multi constraints/2
+            ("^1.2 || ^2.3 || ^2", "2.4.0", "^1.2 || ^2.4 || ^2.4", ""), // preserve multi constraints/3
+            (
+                "^1.2 || ^2.3.3 || ^2",
+                "2.4.0",
+                "^1.2 || ^2.4.0 || ^2.4",
+                "",
+            ), // preserve multi constraints/4
+            ("^3@dev", "3.2.x-dev", "^3.2@dev", ""),                     // @dev is preserved
+            ("~2", "2.1-beta.1", "~2", ""), // non-stable versions abort upgrades
+            ("dev-main", "dev-foo", "dev-main", ""), // dev reqs are skipped
+            ("^3.2", "dev-main", "^3.2", ""), // dev version does not upgrade
+            ("^3.2", "dev-main", "^3.3", "3.3.x-dev"), // upgrade dev version if aliased
+            ("2.*", "2.4.0", "^2.4", ""),   // upgrade major wildcard to caret
+            ("v2.*", "2.4.0", "^2.4", ""),  // upgrade major wildcard to caret with v
+            ("2.x", "2.4.0", "^2.4", ""),   // upgrade major wildcard as x to caret
+            ("2.x.x", "2.4.0", "^2.4.0", ""), // upgrade major wildcard as x to caret/2
+            ("2.4.*", "2.4.3", "2.4.*", ""), // leave minor wildcard alone
+            ("2.4.3.*", "2.4.3.2", "2.4.3.*", ""), // leave patch wildcard alone
+            ("~2", "2.4.3", "~2", ""),      // leave single tilde alone
+            ("~2.2", "2.4.3", "^2.4.3", ""), // upgrade tilde to caret when compatible
+            ("~2.2.3", "2.2.6.2", "~2.2.6", ""), // upgrade patch-only-tilde, longer version
+            ("~2.2.3", "2.2.6", "~2.2.6", ""), // upgrade patch-only-tilde
+            ("~2.0.0", "2.0.0", "~2.0.0", ""), // upgrade patch-only-tilde, also .0s
+            ("~2025.1.561", "2025.1.583", "~2025.1.583", ""), // upgrade patch-only-tilde - with year based versions
+            ("~2.2.3.1", "2.2.4", "~2.2.4.0", ""),            // upgrade 4 bits tilde
+            ("~2.2.3.1", "2.2.4.0", "~2.2.4.0", ""),          // upgrade 4 bits tilde/2
+            ("~2.2.3.1", "2.2.4.5", "~2.2.4.5", ""),          // upgrade 4 bits tilde/3
+            (">=3.0", "3.4.5", ">=3.4.5", ""),                // upgrade bigger-or-eq to latest
+            (">=v3.0", "3.4.5", ">=3.4.5", ""), // upgrade bigger-or-eq to latest with v
+            (">=10.0", "10.5.2", ">=10.5.2", ""), // upgrade bigger-or-eq with a multi-digit major
+            ("^9.0 || >=10", "12.1.3", "^9.0 || >=12.1.3", ""), // upgrade bigger-or-eq with a multi-digit major in an or-constraint
+            (">=2025.1", "2025.3.0", ">=2025.3", ""), // upgrade bigger-or-eq with a calendar version
+            ("^8.5 || >=10", "8.5.30", "^8.5.30 || >=10", ""), // leave a bigger-or-eq above the installed version untouched
+            ("^1.0 || >=3", "1.5.0", "^1.5 || >=3", ""), // leave a single-digit bigger-or-eq above the installed version untouched
+            (">=3.2", "dev-main", ">=3.3", "3.3.x-dev"), // upgrade bigger-or-eq on a dev version if aliased
+            (
+                ">=10.0 <11.0 || >=12.0",
+                "12.1.0",
+                ">=10.0 <11.0 || >=12.1",
+                "",
+            ), // leave a bigger-or-eq below the installed version in another range untouched
+            (">=2.0 <3.0 || >=5.0", "5.1.0", ">=2.0 <3.0 || >=5.1", ""), // leave a single-digit bigger-or-eq below the installed version in another range untouched
+            (">=10.0 <11", "10.5.2", ">=10.5.2 <11", ""), // upgrade bigger-or-eq with a multi-digit major and an upper bound
+            (">=10.0,<11", "10.5.2", ">=10.5.2,<11", ""), // upgrade bigger-or-eq with a multi-digit major and a comma upper bound
+            (">=10.0@dev", "10.5.2", ">=10.5.2@dev", ""), // upgrade bigger-or-eq with a multi-digit major and a stability flag
+            ("^10.0 || >=11", "10.5.0", "^10.5 || >=11", ""), // upgrade caret and leave a bigger-or-eq above the installed version untouched
+            (">=10.0 <11|>=12", "12.1.0", ">=10.0 <11|>=12.1", ""), // upgrade bigger-or-eq in a single-pipe or-constraint
+            (">2.2.3", "2.2.6", ">2.2.3", ""),                      // leave bigger-than untouched
+            ("^0.3 || ^0.4", "0.4.3", "^0.3 || ^0.4.3", ""),        // skip pre-stable releases
+            ("*", "1.2.3", ">=1.2.3", ""), // upgrade full wildcard to bigger-or-eq
+        ] {
+            let mut package = json!({"name": "foo/bar", "version": version});
+            if !alias.is_empty() {
+                package["extra"] = json!({"branch-alias": {version: alias}});
+            }
+            let got = bump_requirement(requirement, package.as_object().unwrap()).unwrap();
+            assert_eq!(got, want, "{requirement} with {version}");
+        }
+    }
+
+    /// `doBump` raises only the sections in scope and the packages named, leaves platform requirements and
+    /// packages the lock lacks, and keeps the file's layout.
+    #[test]
+    fn bump_edits_composer_json_in_scope() {
+        let lock = crate::lock::Lock::from_composer_lock(
+            r#"{"content-hash": "x", "packages": [{"name": "a/a", "version": "1.2.3"}, {"name": "b/b", "version": "2.4.0"}], "packages-dev": [{"name": "d/d", "version": "3.1.0"}]}"#,
+        )
+        .unwrap();
+        let text = "{\n    \"require\": {\n        \"php\": \">=8.0\",\n        \"a/a\": \"^1.0\",\n        \"b/b\": \"^2.0\",\n        \"c/c\": \"^1.0\"\n    },\n    \"require-dev\": {\n        \"d/d\": \"^3.0\"\n    }\n}\n";
+        let (all, n) = bump(text, &lock, BumpScope::All, &[]).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(
+            all,
+            text.replace("^1.0\",\n        \"b", "^1.2.3\",\n        \"b")
+                .replace("^2.0", "^2.4")
+                .replace("^3.0", "^3.1")
+        );
+        let (dev, n) = bump(text, &lock, BumpScope::DevOnly, &[]).unwrap();
+        assert_eq!((dev, n), (text.replace("^3.0", "^3.1"), 1));
+        let (named, n) = bump(text, &lock, BumpScope::NoDevOnly, &["B/B:^2.4".into()]).unwrap();
+        assert_eq!((named, n), (text.replace("^2.0", "^2.4"), 1));
+        assert_eq!(
+            [
+                None,
+                Some(json!(false)),
+                Some(json!(true)),
+                Some(json!("dev")),
+                Some(json!("no-dev"))
+            ]
+            .map(|v| BumpScope::from_config(v.as_ref())),
+            [
+                None,
+                None,
+                Some(BumpScope::All),
+                Some(BumpScope::DevOnly),
+                Some(BumpScope::NoDevOnly)
+            ]
+        );
+    }
 
     #[test]
     fn sorts_as_composer() {

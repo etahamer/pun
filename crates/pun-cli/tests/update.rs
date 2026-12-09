@@ -65,7 +65,7 @@ fn remove_matches_composer() {
     let (out, err, code) = pun(&d, &["install"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(d.join("vendor/acme/tools").exists());
-    let (out, err, code) = pun(&d, &["remove", "acme/tools", "acme/absent"]);
+    let (out, err, code) = pun(&d, &["remove", "acme/tools", "acme/absent", "--dev"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(
         err.contains(" ! acme/absent is not required, so there is nothing to remove\n")

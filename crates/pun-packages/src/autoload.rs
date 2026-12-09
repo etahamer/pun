@@ -91,6 +91,9 @@ pub struct Dumped {
     pub files: Vec<DumpedFile>,
     pub classes: usize,
     pub warnings: Vec<String>,
+    /// The ambiguous classes, unfiltered, and the folders whose paths differ only in case, as `dump-autoload
+    /// --strict-ambiguous` counts them; 0 in a dump [`Dumped::load`] read back.
+    pub ambiguous: usize,
 }
 
 /// A dump as `Dumped::save` keeps it.
@@ -134,6 +137,7 @@ impl Dumped {
                 .collect(),
             classes: kept.classes,
             warnings: kept.warnings,
+            ambiguous: 0,
         })
     }
 }
@@ -612,6 +616,7 @@ pub fn dump(
         "Composer\\InstalledVersions",
         &format!("{vendor}/composer/InstalledVersions.php"),
     );
+    dumped.ambiguous = map.ambiguous.len() + map.ambiguous_folders();
     for (class, paths) in map.ambiguous_reported() {
         let first = map.path_of(class).unwrap_or_default();
         let others = paths.join("\", \"");

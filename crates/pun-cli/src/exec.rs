@@ -37,6 +37,7 @@ struct Line {
     quiet: bool,
     verbose: bool,
     no_interaction: bool,
+    no_cache: bool,
     ansi: Option<bool>,
     working_dir: Option<PathBuf>,
     words: Vec<String>,
@@ -128,6 +129,7 @@ impl Line {
             "quiet" => self.quiet = true,
             "verbose" => self.verbose = true,
             "no-interaction" => self.no_interaction = true,
+            "no-cache" => self.no_cache = true,
             "ansi" => self.ansi = Some(true),
             "no-ansi" => self.ansi = Some(self.ansi.unwrap_or(false)),
             "help" | "version" | "profile" => {
@@ -135,7 +137,7 @@ impl Line {
                     "`pun composer exec` doesn't take --{name}; put it before `exec`, or after `--` for the binary"
                 )
             }
-            // `--no-plugins`, `--no-scripts` and `--no-cache` change nothing here.
+            // `--no-plugins` and `--no-scripts` change nothing here.
             _ => {}
         }
         Ok(())
@@ -144,6 +146,14 @@ impl Line {
 
 pub(crate) fn run(a: &ExecArgs, globals: &Globals) -> Result<Exit> {
     let line = Line::read(&a.words)?;
+    // Composer's global options after `exec` apply as they do before it.
+    let common = crate::composer::Common {
+        quiet: line.quiet,
+        verbose: u8::from(line.verbose),
+        no_cache: line.no_cache,
+        ..Default::default()
+    };
+    common.apply();
     // Composer changes to `-d` and runs the binary there.
     let here = match line.working_dir.as_ref().or(globals.working_dir.as_ref()) {
         Some(d) => d.canonicalize().map_err(|_| {
@@ -154,16 +164,30 @@ pub(crate) fn run(a: &ExecArgs, globals: &Globals) -> Result<Exit> {
         })?,
         None => std::env::current_dir()?,
     };
-    if !here.join("composer.json").exists() {
+    // `Factory::createComposer`: the file `COMPOSER` names, else composer.json.
+    let file = pun_packages::paths::composer_file(&|k| std::env::var(k).ok());
+    if !here.join(&file).exists() {
+        let message = if file == "composer.json" || file == "./composer.json" {
+            format!(
+                "Composer could not find a composer.json file in {}",
+                here.display()
+            )
+        } else {
+            format!("Composer could not find the config file: {file}")
+        };
         bail!(
-            "Composer could not find a composer.json file in {}\nTo initialize a project, please create a composer.json file. See https://getcomposer.org/basic-usage",
-            here.display()
+            "{message}\nTo initialize a project, please create a composer.json file. See https://getcomposer.org/basic-usage"
         );
     }
     let project = crate::install::project(Some(&here), false)?;
     let dirs = pun_packages::install::dirs(&project.root.to_string_lossy(), &project.manifest);
     // `--ansi` wins over `--no-ansi`; else each of stdout and stderr is coloured on a terminal.
-    let (out_color, err_color) = match line.ansi {
+    let global = match crate::composer::color() {
+        ColorChoice::Always => Some(true),
+        ColorChoice::Never => Some(false),
+        ColorChoice::Auto => None,
+    };
+    let (out_color, err_color) = match line.ansi.or(global) {
         Some(ansi) => (ansi, ansi),
         None => (
             Look::stdout(ColorChoice::Auto).colored(),
@@ -172,7 +196,11 @@ pub(crate) fn run(a: &ExecArgs, globals: &Globals) -> Result<Exit> {
     };
     let mut binary = line.words.first().cloned();
     // `interact`: in a terminal, without a binary or `--list`, Composer asks which binary to run.
-    if binary.is_none() && !a.list && !line.list && !globals.no_interaction && !line.no_interaction
+    if binary.is_none()
+        && !a.list
+        && !line.list
+        && crate::composer::interactive()
+        && !line.no_interaction
     {
         let names: Vec<String> = binaries(&dirs.bin, &project.manifest, false)
             .into_iter()
@@ -188,7 +216,7 @@ pub(crate) fn run(a: &ExecArgs, globals: &Globals) -> Result<Exit> {
                 dirs.bin
             );
         }
-        if !line.quiet {
+        if !line.quiet && !crate::composer::quiet() {
             println!("{}", paint("33", "Available binaries:", out_color));
             for (name, local) in found {
                 let shown = if local {
@@ -209,8 +237,8 @@ pub(crate) fn run(a: &ExecArgs, globals: &Globals) -> Result<Exit> {
         true,
         &|k| std::env::var(k).ok(),
     );
-    runner.quiet = line.quiet;
-    runner.verbose = line.verbose;
+    runner.quiet = line.quiet || crate::composer::quiet();
+    runner.verbose = line.verbose || crate::composer::verbose();
     runner.dev_mode_env = false;
     finish(
         runner.exec(&binary, line.words.get(1..).unwrap_or_default()),

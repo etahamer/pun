@@ -6,7 +6,7 @@ use crate::fetch::{Fetcher, link_path, remove, unpack};
 use crate::fingerprint::{self, Pending, Recorded};
 use crate::installed::{Installed, installed_json, installed_php, read_installed, root};
 use crate::lock::{Lock, LockedPackage, content_hash};
-use crate::paths::normalize;
+use crate::paths::{self, normalize};
 use crate::php::{md5, sha1};
 use crate::plugin_host;
 use crate::plugins;
@@ -24,6 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one bool per command-line flag"
+)]
 pub struct Options {
     pub no_dev: bool,
     pub scan: Scan,
@@ -38,6 +42,15 @@ pub struct Options {
     pub cache: Option<PathBuf>,
     /// How files reach `vendor/` from the store.
     pub link: LinkMode,
+    /// `--dry-run`: report the operations and change nothing.
+    pub dry_run: bool,
+    /// `--download-only`: download the archives of the operations into Composer's cache and change nothing else.
+    pub download_only: bool,
+    /// `--prefer-source`: Composer clones a package that has a source; Pun has no source installs, so such a package
+    /// is an error.
+    pub prefer_source: bool,
+    /// `dump-autoload --strict-ambiguous`: count the ambiguous classes and folders (`DumpReport::ambiguous`).
+    pub strict_ambiguous: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +82,8 @@ pub struct Report {
     pub incompatible: Option<String>,
     /// The record to save once the command's scripts have run.
     pub fingerprint: Option<Pending>,
+    /// See `DumpReport::ambiguous`.
+    pub ambiguous: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,11 +109,17 @@ fn config_path(base: &str, value: &str, vendor: &str) -> String {
     })
 }
 
+/// `config.vendor-dir` and `config.bin-dir`, which `COMPOSER_VENDOR_DIR` and `COMPOSER_BIN_DIR` override as
+/// `Config::get` reads them (an empty variable is taken as unset, not as the project's root).
 pub fn dirs(base: &str, manifest: &Map<String, Value>) -> Dirs {
     let config = manifest.get("config").and_then(Value::as_object);
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (vendor_env, bin_env) = (env("COMPOSER_VENDOR_DIR"), env("COMPOSER_BIN_DIR"));
     let get = |k: &str| config.and_then(|c| config_str(c, k));
-    let vendor = config_path(base, get("vendor-dir").unwrap_or("vendor"), "");
-    let bin = config_path(base, get("bin-dir").unwrap_or("{$vendor-dir}/bin"), &vendor);
+    let vendor = vendor_env.as_deref().or(get("vendor-dir"));
+    let vendor = config_path(base, vendor.unwrap_or("vendor"), "");
+    let bin = bin_env.as_deref().or(get("bin-dir"));
+    let bin = config_path(base, bin.unwrap_or("{$vendor-dir}/bin"), &vendor);
     Dirs { vendor, bin }
 }
 
@@ -110,6 +131,10 @@ struct Project<'a> {
     dirs: Dirs,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "long; to be split (code audit: functions over 100 lines)"
+)]
 pub fn install(
     base: &Path,
     manifest: &Map<String, Value>,
@@ -139,8 +164,13 @@ pub fn install(
         Some(php) => Some(probe_cached(php, o.cache.as_deref())?),
         None => None,
     };
-    let inputs = fingerprint_inputs(&project, &packages, o, probe.as_ref(), env);
-    let record = (o.cache.as_deref()).map(|c| fingerprint::file(c, &project.dirs.vendor));
+    let changes = o.dry_run || o.download_only;
+    let inputs = (!changes)
+        .then(|| fingerprint_inputs(&project, &packages, o, probe.as_ref(), env))
+        .flatten();
+    let record = (o.cache.as_deref())
+        .filter(|_| !changes)
+        .map(|c| fingerprint::file(c, &project.dirs.vendor));
     if let (Some(file), Some(inputs)) = (&record, &inputs)
         && let Some(recorded) = fingerprint::fresh(file, inputs)
     {
@@ -166,6 +196,22 @@ pub fn install(
     let before = previous(Path::new(&project.dirs.vendor))?;
     let isolate = o.cache.is_some() && o.link != LinkMode::Hardlink;
     let todo = compare(&packages, &before, isolate, &mut report);
+    if o.prefer_source
+        && let Some(p) = (todo.iter().map(|&i| &packages[i])).find(|p| {
+            p.package
+                .get("source")
+                .is_some_and(|s| s.get("type").is_some())
+        })
+    {
+        bail!(
+            "installing {} from source (--prefer-source or --prefer-install=source) is not supported yet: Pun installs dist archives only",
+            p.name()
+        );
+    }
+    if changes {
+        preview(fetcher, &packages, &before, &todo, o, &mut report)?;
+        return Ok(report);
+    }
     remove_stale(&before, &packages, &todo, &project.dirs, &mut report)?;
     for p in todo.iter().map(|&i| &packages[i]) {
         if let Some(path) = &p.path {
@@ -222,11 +268,43 @@ pub fn install(
     Ok(report)
 }
 
+/// `--dry-run` and `--download-only`: the packages the install would remove, and with `--download-only` the archives
+/// of the ones it would install or update fetched into Composer's cache; nothing in the project changes.
+fn preview(
+    fetcher: &Fetcher,
+    packages: &[Installed],
+    before: &IndexMap<String, LockedPackage>,
+    todo: &[usize],
+    o: &Options,
+    report: &mut Report,
+) -> Result<()> {
+    let locked: Vec<String> = packages.iter().map(Installed::name).collect();
+    report.removed = (before.keys())
+        .filter(|n| !locked.contains(n))
+        .cloned()
+        .collect();
+    if o.download_only {
+        for p in todo.iter().map(|&i| &packages[i]) {
+            let kind = (p.package.dist())
+                .and_then(|d| d.get("type"))
+                .and_then(Value::as_str);
+            if p.path.is_some() && kind.is_some_and(|k| k != "path") {
+                let (_, cached) = (fetcher.archive(&p.package))
+                    .with_context(|| format!("downloading {}", p.name()))?;
+                report.cached += usize::from(cached);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What `dump-autoload` reports.
 #[derive(Debug, Default)]
 pub struct DumpReport {
     pub classes: usize,
     pub warnings: Vec<String>,
+    /// With `Options::strict_ambiguous`, the ambiguous classes and folders Composer counts.
+    pub ambiguous: usize,
     pub dev_mode: bool,
     /// A package installed.json lists is missing from `vendor/` (Composer then exits 1).
     pub missing: bool,
@@ -297,6 +375,7 @@ pub fn dump_autoload(
     )?;
     report.classes = install.classes;
     report.warnings = install.warnings;
+    report.ambiguous = install.ambiguous;
     Ok(report)
 }
 
@@ -330,10 +409,14 @@ fn fingerprint_inputs(
     let _ = writeln!(s, "{}", fingerprint::stamp(&exe, true));
     let _ = writeln!(
         s,
-        "{}\n{}\n{}",
+        "{}\n{:?}\n{}\n{}",
         project.dir_str,
+        project.dirs,
         Value::Object(manifest.clone()),
-        fingerprint::stamp(&project.dir.join("composer.lock"), true)
+        fingerprint::stamp(
+            &(project.dir).join(paths::lock_file(&paths::composer_file(env))),
+            true
+        )
     );
     let _ = writeln!(
         s,
@@ -599,6 +682,7 @@ fn download(
         .num_threads(threads)
         .build()
         .map_err(Error::msg)?;
+    let mirror = crate::php::truthy(env("COMPOSER_MIRROR_PATH_REPOS").as_deref());
     let results: Vec<Result<bool>> = pool.install(|| {
         (todo.par_iter())
             .map(|&i| {
@@ -606,7 +690,7 @@ fn download(
                 let Some(path) = &p.path else {
                     return Ok(false);
                 };
-                place(fetcher, store, &p.package, base, Path::new(path))
+                place(fetcher, store, &p.package, base, Path::new(path), mirror)
                     .with_context(|| format!("installing {}", p.name()))
             })
             .collect()
@@ -757,7 +841,9 @@ fn dump_autoloader(
     let vendor = &project.dirs.vendor;
     let options = autoload_options(config, vendor, content_hash, o, !o.no_dev)?;
     events("pre-autoload-dump")?;
-    let kept = (o.cache.as_deref()).zip(dump_key(project, packages, &options));
+    // A dump kept from before has no count of the ambiguous classes.
+    let cache = o.cache.as_deref().filter(|_| !o.strict_ambiguous);
+    let kept = cache.zip(dump_key(project, packages, &options));
     let kept = kept.map(|(cache, key)| {
         let file =
             (cache.join("autoload").join("v1")).join(format!("{}.txt", sha1(vendor.as_bytes())));
@@ -781,7 +867,15 @@ fn dump_autoloader(
         dumped
     };
     report.classes = dumped.classes;
+    report.ambiguous = dumped.ambiguous;
     report.warnings.extend(dumped.warnings);
+    // `AutoloadGenerator::setDryRun`: the dump stops before it writes anything, and no `post-autoload-dump` runs.
+    // Composer has made the target directory by then.
+    if o.dry_run {
+        std::fs::create_dir_all(format!("{vendor}/composer"))
+            .with_context(|| format!("can't create {vendor}/composer"))?;
+        return Ok(vec![]);
+    }
     for file in dumped.files {
         let path = format!("{}/{}", project.dir_str, file.path);
         match file.bytes {
@@ -818,6 +912,8 @@ fn verify_once(
             (&lock.settings, &lock.packages, &lock.packages_dev),
             probe,
             (o.no_dev, format!("{:?}", o.ignore_platform)),
+            // The root's version, which the check takes from `COMPOSER_ROOT_VERSION` without composer.json's.
+            std::env::var("COMPOSER_ROOT_VERSION").ok(),
         );
         let text = serde_json::to_vec(&inputs).expect("JSON values serialize");
         cache.join("verified").join("v1").join(sha1(&text))
@@ -994,6 +1090,7 @@ fn place(
     package: &LockedPackage,
     base: &Path,
     target: &Path,
+    mirror_paths: bool,
 ) -> Result<bool> {
     let dist = package.dist();
     match dist.and_then(|d| d.get("type")).and_then(Value::as_str) {
@@ -1002,8 +1099,11 @@ fn place(
                 .and_then(|d| d.get("url"))
                 .and_then(Value::as_str)
                 .context("path dist without a url")?;
-            let mirror = (package.get("transport-options")).and_then(|t| t.get("symlink"))
-                == Some(&Value::Bool(false));
+            // `PathDownloader::computeAllowedStrategies`: `symlink` decides, else `COMPOSER_MIRROR_PATH_REPOS`.
+            let mirror = match (package.get("transport-options")).and_then(|t| t.get("symlink")) {
+                Some(Value::Bool(symlink)) => !symlink,
+                _ => mirror_paths,
+            };
             link_path(url, base, target, mirror)?;
             Ok(false)
         }
